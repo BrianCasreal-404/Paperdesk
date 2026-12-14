@@ -23,7 +23,8 @@ jobs:
       - run: npm run windows
       - run: |
           zip Paperdesk-Web.zip Paperdesk.html README.md
-          git archive -o Paperdesk-Web-Windows-Source.zip HEAD:cross-platform
+          git -C .. archive -o cross-platform/Paperdesk-Web-Windows-Source.zip HEAD cross-platform
+          unzip -t Paperdesk-Web-Windows-Source.zip
       - uses: actions/upload-artifact@v4
         with:
           name: paperdesk
