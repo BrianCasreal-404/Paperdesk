@@ -1,6 +1,6 @@
 # Paperdesk
 
-Paperdesk is a native Mac app for reading PDFs, marking up pages, and editing notes. It uses Swift, AppKit, PDFKit, and Vision. Text recognition runs on the Mac.
+Paperdesk is a native Mac app for reading PDFs, marking up pages, and editing notes. It uses Swift, AppKit, PDFKit, and Vision. Text recognition runs on the Mac. It allows you have a better experience on reading files such as PDFs than Apple's Preview.
 
 ## Run on Apple silicon
 
