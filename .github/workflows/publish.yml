@@ -1,0 +1,63 @@
+name: Publish Paperdesk
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['cross-platform/**', '.github/workflows/publish.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cross-platform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm run windows
+      - run: |
+          zip Paperdesk-Web.zip Paperdesk.html README.md
+          git archive -o Paperdesk-Web-Windows-Source.zip HEAD:cross-platform
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paperdesk
+          path: |
+            cross-platform/Paperdesk.html
+            cross-platform/Paperdesk-*.zip
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: paperdesk
+      - name: Publish downloads and site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload v2.0.0 Paperdesk-*.zip --repo "$GITHUB_REPOSITORY" --clobber
+          mkdir site
+          cp Paperdesk.html site/index.html
+          cd site
+          touch .nojekyll
+          git init -b gh-pages
+          git config user.name github-actions
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          gh auth setup-git
+          if git ls-remote --exit-code origin refs/heads/gh-pages; then
+            git fetch origin gh-pages
+            git reset --mixed FETCH_HEAD
+          fi
+          git add index.html .nojekyll
+          git diff --cached --quiet || git commit -m "Publish web reader from $GITHUB_SHA"
+          git push origin gh-pages

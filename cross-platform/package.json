@@ -1,0 +1,29 @@
+{
+  "name": "paperdesk-crossplatform",
+  "version": "2.0.0",
+  "description": "Offline PDF reader and annotation editor",
+  "main": "desktop.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "windows": "node windows.mjs",
+    "test": "node build.mjs --test"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "commonjs",
+  "dependencies": {
+    "@electron/get": "^5.1.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "electron": "^45.7.0",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "lucide": "^1.91.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "tesseract.js": "^7.0.0"
+  },
+  "private": true,
+  "devDependencies": {
+    "prettier": "^3.10.3"
+  }
+}
