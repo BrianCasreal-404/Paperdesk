@@ -130,6 +130,98 @@ class ResultCell: NSTableCellView {
   }
   required init?(coder: NSCoder) { fatalError() }
 }
+// Strokes live in PDF page coordinates. The temporary overlay only handles input.
+struct InkPoint {
+  let p: NSPoint
+  let width: CGFloat
+}
+final class DrawingSurface: NSView {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  weak var desk: Desk?
+  weak var page: PDFPage?
+  var points = [InkPoint]()
+  override var acceptsFirstResponder: Bool { true }
+  override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+  override func scrollWheel(with e: NSEvent) { if page == nil { desk?.pdf.scrollWheel(with: e) } }
+  override func keyDown(with e: NSEvent) {
+    if e.keyCode == 53 { desk?.setDrawing(false) } else { super.keyDown(with: e) }
+  }
+  override func mouseDown(with e: NSEvent) {
+    guard let d = desk,
+      let p = d.pdf.page(for: d.pdf.convert(e.locationInWindow, from: nil), nearest: false)
+    else { return }
+    window?.makeFirstResponder(self)
+    page = p
+    points = []
+    sample(e)
+  }
+  override func mouseDragged(with e: NSEvent) { sample(e) }
+  override func mouseUp(with e: NSEvent) {
+    guard let page = page, let d = desk else { return }
+    sample(e)
+    if page.document === d.doc { d.finishInk(page, points) }
+    resetInput()
+  }
+  func resetInput() {
+    points = []
+    page = nil
+    needsDisplay = true
+  }
+  func sample(_ e: NSEvent) {
+    guard let d = desk, let p = page else { return }
+    var v = d.pdf.convert(d.pdf.convert(e.locationInWindow, from: nil), to: p)
+    let bounds = p.bounds(for: d.pdf.displayBox)
+    v.x = min(bounds.maxX, max(bounds.minX, v.x))
+    v.y = min(bounds.maxY, max(bounds.minY, v.y))
+    let tool = d.penTools.selectedSegment
+    let pressure: CGFloat =
+      e.subtype == .tabletPoint && d.usePressure.state == .on ? CGFloat(e.pressure) : 0.5
+    let width = d.inkWidth * (tool == 0 ? 0.24 + 1.52 * pressure : 1)
+    if let first = points.first, (1...3).contains(tool) {
+      let dx = v.x - first.p.x
+      let dy = v.y - first.p.y
+      if tool == 2 || (tool == 3 && e.modifierFlags.contains(.shift)) {
+        let side = min(
+          max(abs(dx), abs(dy)), dx < 0 ? first.p.x - bounds.minX : bounds.maxX - first.p.x,
+          dy < 0 ? first.p.y - bounds.minY : bounds.maxY - first.p.y)
+        v = NSPoint(x: first.p.x + (dx < 0 ? -side : side), y: first.p.y + (dy < 0 ? -side : side))
+      } else if tool == 1 && e.modifierFlags.contains(.shift) {
+        if abs(dx) > abs(dy) { v.y = first.p.y } else { v.x = first.p.x }
+      }
+      points = [first, InkPoint(p: v, width: width)]
+    } else {
+      if let prev = points.last, hypot(prev.p.x - v.x, prev.p.y - v.y) < 0.25 { return }
+      points.append(InkPoint(p: v, width: width))
+    }
+    needsDisplay = true
+  }
+  override func draw(_ dirtyRect: NSRect) {
+    guard let d = desk, let page = page, !points.isEmpty else { return }
+    let tool = d.penTools.selectedSegment
+    if tool == 4 {
+      NSColor.systemRed.setStroke()
+      let v = convert(d.pdf.convert(points.last!.p, from: page), from: d.pdf)
+      NSBezierPath(ovalIn: NSRect(x: v.x - 6, y: v.y - 6, width: 12, height: 12)).stroke()
+      return
+    }
+    let samples = Desk.inkVertices(points, tool)
+    d.inkWell.color.setStroke()
+    var last: NSPoint?
+    for sample in samples {
+      let v = convert(d.pdf.convert(sample.p, from: page), from: d.pdf)
+      if let start = last {
+        let path = NSBezierPath()
+        path.lineCapStyle = .round
+        path.lineWidth = sample.width * d.pdf.scaleFactor
+        path.move(to: start)
+        path.line(to: v)
+        path.stroke()
+      }
+      last = v
+    }
+  }
+}
+
 class Reader: PDFView {
   var onEscape: (() -> Bool)?
   var onLink: (() -> Void)?
@@ -447,7 +539,211 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
   let area = DropZone(), hint = label(""), count = label("", 13, true), search = NSSearchField()
   var pdfbar = NSStackView(), textbar = NSStackView(), bar = NSStackView()
   var file: URL?, format = "pdf"
-  var dirty = false { didSet { w.isDocumentEdited = dirty } }
+  // MARK: - Drawing and autosave
+  let surface = DrawingSurface()
+  let inkWell = NSColorWell()
+  let penTools = NSSegmentedControl(
+    labels: ["Pen", "Line", "Circle", "Rectangle", "Eraser"], trackingMode: .selectOne, target: nil,
+    action: nil)
+  let nib = NSPopUpButton()
+  let usePressure = NSButton(checkboxWithTitle: "Pressure", target: nil, action: nil)
+  var drawingRow = NSView(), drawButton = NSButton(), autosaveButton = NSButton()
+  var inkWidth: CGFloat { CGFloat(Double(nib.titleOfSelectedItem ?? "") ?? 3) }
+  var drawing: Bool { surface.superview != nil }
+  func makeDrawingRow() -> NSView {
+    surface.desk = self
+    penTools.selectedSegment = 0
+    inkWell.color = NSColor(srgbRed: 0.085, green: 0.26, blue: 0.67, alpha: 1)
+    inkWell.widthAnchor.constraint(equalToConstant: 48).isActive = true
+    inkWell.toolTip = "Ink color"
+    usePressure.state = .on
+    usePressure.toolTip = "Use the pressure reported by a drawing tablet"
+    nib.addItems(withTitles: ["0.5", "1", "2", "3", "4", "6", "8", "10", "14"])
+    nib.selectItem(withTitle: "3")
+    let row = stack([
+      penTools, hairline(true), inkWell, nib, label("pt", 12), usePressure, NSView(),
+      pill("Done", "checkmark") { self.setDrawing(false) },
+    ])
+    let result = glass(row, 42)
+    result.isHidden = true
+    return result
+  }
+  func setDrawing(_ enable: Bool) {
+    if enable {
+      guard let d = doc, !d.isEncrypted, d.allowsCommenting, commit() else {
+        hint.stringValue = "Drawing requires an editable PDF."
+        return
+      }
+      if focusMode { toggleFocus() }
+      pdf.place = nil
+      pdf.source = nil
+      pdf.clearSelection()
+      surface.frame = pdf.bounds
+      surface.autoresizingMask = [.width, .height]
+      pdf.addSubview(surface, positioned: .above, relativeTo: nil)
+      w.makeFirstResponder(surface)
+      hint.stringValue = "Drag to draw • Shift constrains lines and rectangles • Esc to finish"
+    } else {
+      surface.resetInput()
+      surface.removeFromSuperview()
+      if doc != nil { w.makeFirstResponder(pdf) }
+      hint.stringValue = ""
+    }
+    drawButton.contentTintColor = enable ? accent : nil
+    drawingRow.isHidden = !enable
+    w.contentView?.layoutSubtreeIfNeeded()
+  }
+  static func inkVertices(_ input: [InkPoint], _ tool: Int) -> [InkPoint] {
+    guard let a = input.first, let b = input.last else { return [] }
+    func pt(_ x: CGFloat, _ y: CGFloat) -> InkPoint {
+      InkPoint(p: NSPoint(x: x, y: y), width: a.width)
+    }
+    if tool == 2 {
+      let x = (a.p.x + b.p.x) / 2
+      let y = (a.p.y + b.p.y) / 2
+      let r = abs(b.p.x - a.p.x) / 2
+      return (0...96).map { i in
+        let angle = CGFloat(i) * CGFloat.pi / 48
+        return pt(x + cos(angle) * r, y + sin(angle) * r)
+      }
+    }
+    if tool == 3 { return [a, pt(b.p.x, a.p.y), b, pt(a.p.x, b.p.y), a] }
+    if input.count == 1 { return [a, pt(a.p.x + 0.05, a.p.y + 0.05)] }
+    return input
+  }
+  static let inkGroup = PDFAnnotationKey(rawValue: "/PaperdeskInk")
+  func finishInk(_ p: PDFPage, _ samples: [InkPoint]) {
+    guard let start = samples.first, let last = samples.last else { return }
+    let tool = penTools.selectedSegment
+    if tool == 4 {
+      let hits = p.annotations.filter { a in
+        guard a.type == "Ink", a.value(forAnnotationKey: Self.inkGroup) is String else {
+          return false
+        }
+        let r = 6 / max(0.01, pdf.scaleFactor) + (a.border?.lineWidth ?? 1) / 2
+        let near = samples.filter { a.bounds.insetBy(dx: -r, dy: -r).contains($0.p) }
+        if near.isEmpty { return false }
+        for path in a.paths ?? [] {
+          var prev = NSPoint.zero
+          for i in 0..<path.elementCount {
+            var pts = [NSPoint](repeating: .zero, count: 3)
+            let kind = path.element(at: i, associatedPoints: &pts)
+            let v = pts[0]
+            if kind == .lineTo {
+              let dx = v.x - prev.x
+              let dy = v.y - prev.y
+              for sample in near {
+                let x = sample.p.x - a.bounds.minX - prev.x
+                let y = sample.p.y - a.bounds.minY - prev.y
+                let t = min(1, max(0, (x * dx + y * dy) / max(0.00001, dx * dx + dy * dy)))
+                if hypot(x - t * dx, y - t * dy) <= r { return true }
+              }
+            }
+            prev = v
+          }
+        }
+        return false
+      }
+      let ids = Set(hits.compactMap { $0.value(forAnnotationKey: Self.inkGroup) as? String })
+      guard !ids.isEmpty, checkpoint(comment: true) else { return }
+      for a in p.annotations {
+        if let id = a.value(forAnnotationKey: Self.inkGroup) as? String, ids.contains(id) {
+          p.removeAnnotation(a)
+        }
+      }
+      hint.stringValue = "Drawing erased • ⌘Z to undo"
+      return
+    }
+    if tool != 0 && hypot(start.p.x - last.p.x, start.p.y - last.p.y) < 0.5 { return }
+    let vertices = Self.inkVertices(samples, tool)
+    guard checkpoint(comment: true) else { return }
+    let id = UUID().uuidString
+    // Group adjacent segments by pressure so one action remains a single undo step.
+    let pad = (vertices.map { $0.width }.max() ?? 1) + 1
+    var box = NSRect(origin: start.p, size: NSSize(width: 0.01, height: 0.01))
+    for point in vertices {
+      box = box.union(NSRect(origin: point.p, size: NSSize(width: 0.01, height: 0.01)))
+    }
+    box = box.insetBy(dx: -pad, dy: -pad)
+    var groups = [Int: PDFAnnotation]()
+    func local(_ p: NSPoint) -> NSPoint { NSPoint(x: p.x - box.minX, y: p.y - box.minY) }
+    var previousKey = -1
+    var path = NSBezierPath()
+    for i in 1..<vertices.count {
+      let key = max(1, Int((vertices[i].width * 2).rounded()))
+      if key != previousKey {
+        if let old = groups[previousKey] { old.add(path) }
+        path = NSBezierPath()
+        path.move(to: local(vertices[i - 1].p))
+        previousKey = key
+        if groups[key] == nil {
+          let a = PDFAnnotation(bounds: box, forType: .ink, withProperties: nil)
+          let border = PDFBorder()
+          border.lineWidth = CGFloat(key) / 2
+          a.border = border
+          a.color = inkWell.color.usingColorSpace(.sRGB) ?? inkWell.color
+          a.userName = "Paperdesk"
+          a.shouldPrint = true
+          a.setValue(id, forAnnotationKey: Self.inkGroup)
+          groups[key] = a
+        }
+      }
+      path.line(to: local(vertices[i].p))
+    }
+    groups[previousKey]?.add(path)
+    for annotation in groups.values { p.addAnnotation(annotation) }
+    hint.stringValue = "Drawing added • ⌘Z to undo"
+  }
+  var autosaveJob: DispatchWorkItem?
+  var automatic = !UserDefaults.standard.bool(forKey: "disableAutomaticSave")
+  var autoPaused = false
+  func modified(_ url: URL) -> Date? {
+    (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+  }
+  func displaySaveState() {
+    let state =
+      !automatic
+      ? "Autosave off"
+      : autoPaused ? "Save paused" : file == nil ? "Save first" : dirty ? "Pending" : "Autosave on"
+    autosaveButton.title = state
+    autosaveButton.toolTip =
+      file == nil ? "Save once to start autosaving" : "Toggle autosave for this Mac"
+    autosaveButton.contentTintColor = autoPaused ? .systemOrange : automatic ? accent : nil
+  }
+  @objc func toggleAutomatic() {
+    if footer.isHidden { return }
+    automatic.toggle()
+    UserDefaults.standard.set(!automatic, forKey: "disableAutomaticSave")
+    autoPaused = false
+    scheduleSave()
+  }
+  func scheduleSave() {
+    autosaveJob?.cancel()
+    autosaveJob = nil
+    displaySaveState()
+    guard automatic, dirty, !transition, !autoPaused, let u = file, doc?.isEncrypted != true else {
+      return
+    }
+    let job = DispatchWorkItem { [weak self] in
+      guard let self = self, self.file == u, self.dirty, self.automatic, !self.autoPaused,
+        !self.transition
+      else { return }
+      if self.draft != nil || self.surface.page != nil || NSApp.modalWindow != nil {
+        self.scheduleSave()
+        return
+      }
+      _ = self.save(false, automaticWrite: true)
+    }
+    autosaveJob = job
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: job)
+  }
+
+  var dirty = false {
+    didSet {
+      w.isDocumentEdited = dirty
+      scheduleSave()
+    }
+  }
   var undoList = [Snapshot](), redoList = [Snapshot]()
   var actions = [() -> Void]()
   var doc: PDFDocument? { pdf.document }
@@ -523,6 +819,9 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
       }
     }
     if let fileMenu = m.items.first(where: { $0.title == "File" })?.submenu {
+      fileMenu.addItem(
+        withTitle: "Toggle Autosave", action: #selector(toggleAutomatic), keyEquivalent: ""
+      ).target = self
       fileMenu.addItem(.separator())
       fileMenu.addItem(
         withTitle: "Clear Recent Documents", action: #selector(clearHistory), keyEquivalent: ""
@@ -680,6 +979,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
   func confirm() -> Bool {
     guard commit() else { return false }
     if !dirty { return true }
+    if automatic && !autoPaused && file != nil && save(false, automaticWrite: true) { return true }
     switch alert("Save your changes?", w.title, ["Save", "Cancel", "Discard Changes"]) {
     case 0: return save(false)
     case 2: return true
@@ -760,6 +1060,9 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
   ) {
     remember()
     transition = true
+    autosaveJob?.cancel()
+    autoPaused = false
+    if drawing { setDrawing(false) }
     closeReference()
     scanGeneration += 1
     panelMode = 0
@@ -775,9 +1078,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     savedRevision = 0
     structure = 0
     savedStructure = 0
-    fileDate = url.flatMap {
-      try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    }
+    fileDate = url.flatMap(modified)
     clearOverlays()
     thumbs.pdfView = nil
     pdf.place = nil
@@ -846,7 +1147,11 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     dirty = false
     resume()
     updateUI()
-    if doc?.isEncrypted == true { hint.stringValue = "Protected PDF • Read-only" }
+    autosaveButton.isEnabled = doc?.isEncrypted != true
+    if doc?.isEncrypted == true {
+      autosaveButton.title = "Read only"
+      hint.stringValue = "Protected PDF • Read-only"
+    }
   }
   func textDidChange(_ notification: Notification) {
     if let t = notification.object as? Draft, t === draft {
@@ -890,7 +1195,9 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
   }
   @objc func saveFile() { _ = save(false) }
   @objc func copyFile() { _ = save(true) }
-  func save(_ copy: Bool) -> Bool {
+  func save(_ copy: Bool, automaticWrite: Bool = false) -> Bool {
+    if automaticWrite && (file == nil || doc?.isEncrypted == true || draft != nil) { return false }
+
     guard commit() else { return false }
     if footer.isHidden { return false }
     if doc?.isEncrypted == true {
@@ -913,10 +1220,13 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
       _ = alert("Choose a different name for the copy")
       return false
     }
-    if !copy, let previous = fileDate, let original = file, original == u,
-      (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-        != previous
-    {
+    if !copy, file == u, fileDate != modified(u) || (automaticWrite && fileDate == nil) {
+      if automaticWrite {
+        autoPaused = true
+        displaySaveState()
+        hint.stringValue = "File changed outside Paperdesk • Save a copy to keep your edits"
+        return false
+      }
       switch alert(
         "This file changed on disk", "Save a copy to keep both versions.",
         ["Save Copy", "Cancel", "Replace"])
@@ -943,18 +1253,24 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
       try data.write(to: u, options: .atomic)
       if !copy {
         file = u
+        autoPaused = false
         dirty = false
         w.title = u.lastPathComponent
         savedRevision = revision
         savedStructure = structure
         remember()
-        fileDate = try? u.resourceValues(forKeys: [.contentModificationDateKey])
-          .contentModificationDate
+        fileDate = modified(u)
       }
-      recent(u)
-      hint.stringValue = "Saved " + u.lastPathComponent
+      if !automaticWrite { recent(u) }
+      hint.stringValue = (automaticWrite ? "Autosaved " : "Saved ") + u.lastPathComponent
       return true
     } catch {
+      if automaticWrite {
+        autoPaused = true
+        displaySaveState()
+        hint.stringValue = "Autosave paused • " + error.localizedDescription
+        return false
+      }
       _ = alert("Couldn’t save", error.localizedDescription)
       return false
     }
@@ -1219,7 +1535,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
   var compact = false
   var optionalLabels = [NSButton]()
   func compactToolbar() {
-    let small = w.frame.width < 1040
+    let small = w.frame.width < 1100
     if compact == small { return }
     compact = small
     for button in optionalLabels {
@@ -1431,6 +1747,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     if let t = draft { w.makeFirstResponder(t) }
   }
   func arm() {
+    if drawing { setDrawing(false) }
     guard let d = doc, !d.isEncrypted, d.allowsCommenting else {
       hint.stringValue = "This page does not allow comments."
       return
@@ -1786,11 +2103,13 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     let colors = icon("chevron.down", "Markup style and color") { self.markupMenu() }
     colors.image = symbol("chevron.down", 11)
     let add = pill("Add Text", "textformat") { self.arm() }
-    optionalLabels = [open, saveButton, highlightButton, add]
+    drawButton = pill("Draw", "pencil.tip") { self.setDrawing(!self.drawing) }
+    drawingRow = makeDrawingRow()
+    optionalLabels = [open, saveButton, highlightButton, add, drawButton]
     compactToolbar()
     let lens = icon("text.viewfinder", "Text Lens • Read a scan") { self.lens() }
     let more = icon("ellipsis.circle", "Page tools, export and print") { self.moreMenu() }
-    pdfbar = stack([highlightButton, colors, add, lens], false, 2)
+    pdfbar = stack([highlightButton, colors, add, drawButton, lens], false, 2)
     let focus = icon("arrow.up.left.and.arrow.down.right", "Focus mode  ⌘⇧F") { self.toggleFocus() }
     let extra = stack([sidebarToggle, hairline(true)], false, 6)
     extra.identifier = .init("PDFSidebar")
@@ -1852,16 +2171,23 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     let navigation = stack(
       [backJump, nextJump, hairline(true), prev, pageField, count, next, pin], false, 4)
     let zoomGroup = stack([minus, zoomPopup, plus], false, 2)
-    footer = stack([navigation, NSView(), hint, NSView(), stats, zoomGroup, exitFocus], false, 8)
+    autosaveButton = button("Autosave on") {
+      if self.file == nil && self.automatic { self.saveFile() } else { self.toggleAutomatic() }
+    }
+    autosaveButton.isBordered = false
+    autosaveButton.font = .systemFont(ofSize: 11, weight: .medium)
+    footer = stack(
+      [navigation, autosaveButton, NSView(), hint, NSView(), stats, zoomGroup, exitFocus], false, 8)
     stats.isHidden = true
     readingProgress.isIndeterminate = false
     readingProgress.style = .bar
     readingProgress.controlSize = .mini
     readingProgress.minValue = 0
     readingProgress.maxValue = 1
-    let root = stack([normalTop, tools, textbar, area, readingProgress, footer], true, 6)
+    let root = stack(
+      [normalTop, tools, drawingRow, textbar, area, readingProgress, footer], true, 6)
     fill(root, w.contentView!, 10)
-    for v in [normalTop, tools, textbar, area, footer, readingProgress] {
+    for v in [normalTop, tools, drawingRow, textbar, area, footer, readingProgress] {
       v.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
     }
     navigation.identifier = .init("PDFNav")
@@ -2079,6 +2405,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     scheduleRefresh()
   }
   @objc func toggleFocus() {
+    if drawing { setDrawing(false) }
     guard doc != nil, commit() else { return }
     if !focusMode {
       closeReference()

@@ -1,6 +1,6 @@
 {
   "name": "paperdesk-crossplatform",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Offline PDF reader and annotation editor",
   "main": "desktop.cjs",
   "scripts": {
@@ -20,6 +20,7 @@
     "lucide": "^1.91.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
+    "perfect-freehand": "^1.2.3",
     "tesseract.js": "^7.0.0"
   },
   "private": true,

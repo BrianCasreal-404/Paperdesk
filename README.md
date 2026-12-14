@@ -1,10 +1,10 @@
-# Paperdesk 2.0
+# Paperdesk 2.1
 
-**[Open Paperdesk in your browser](https://briancasreal-404.github.io/Paperdesk/)** · [Download for Mac](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.0.0/Paperdesk-Mac.zip)
+**[Open Paperdesk in your browser](https://briancasreal-404.github.io/Paperdesk/)** · [Download for Mac](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.1.0/Paperdesk-Mac.zip)
 
 Open a PDF or try the sample. Documents stay on your device.
 
-[Windows x64](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.0.0/Paperdesk-Windows-x64.zip) · [Offline web app](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.0.0/Paperdesk-Web.zip) · [Web and Windows guide](cross-platform/README.md)
+[Windows x64](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.1.0/Paperdesk-Windows-x64.zip) · [Offline web app](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.1.0/Paperdesk-Web.zip) · [Web and Windows guide](cross-platform/README.md)
 
 Extract the full Windows ZIP and open Paperdesk.exe. For offline browser use, unzip the web app and open Paperdesk.html in Chrome or Edge.
 
@@ -17,6 +17,12 @@ Requires Apple silicon and macOS 13 or later. Unzip the download and move Paperd
 Paperdesk is a native alternative to Apple’s Preview for PDFs, scans and notes. Built with Swift, AppKit, PDFKit and Vision, it recognizes text on your Mac.
 
 Drop a document on the start screen or press **⌘O** to open one. The toolbar shows text formatting controls while you edit a text box and switches back to reading controls when you finish.
+
+## Autosave and drawing on Mac
+
+**Autosave is on by default.** Paperdesk updates an existing editable PDF, TXT, Markdown or RTF file about a second after you stop editing. Finish a PDF text box with **⌘Return** to save it. For a new document, imported image or Word document, save once to choose a destination. To keep an original untouched, duplicate it before editing or switch off autosave in **File → Toggle Autosave**. If the file changes in another app, autosave pauses. Use **⇧⌘S** to keep your edits separately.
+
+Choose **Draw** and drag on a PDF with the Pen, Line, Circle or Rectangle tool. Set the ink color and width. Pressure works with supported drawing tablets. Hold Shift for a horizontal or vertical line or a square. The eraser removes whole Paperdesk strokes and shapes, including after reopening the PDF. Use **⌘Z** to undo and **Done** to return to text selection.
 
 ## Reading and studying
 
@@ -58,4 +64,4 @@ bash build.sh
 open Paperdesk.app
 ```
 
-Run `bash Tests/run.sh` from a logged-in Mac desktop to test the reader. It generates a four-page PDF and a sample image in memory, then checks selection, markup, undo, bookmarks, search, navigation, note placement, colors, page extraction and switching documents.
+Run `bash Tests/run.sh` from a logged-in Mac desktop to test the reader. It generates a four-page PDF and a sample image in memory, then checks selection, markup, undo, bookmarks, search, navigation, note placement, colors, page extraction and switching documents. It uses temporary files to check ink placement, erasing, autosave and conflicts.

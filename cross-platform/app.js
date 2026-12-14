@@ -3,6 +3,11 @@ import "pdfjs-dist/build/pdf.worker.mjs";
 import { PDFDocument, StandardFonts, rgb, degrees, BlendMode } from "pdf-lib";
 import {
   createIcons,
+  PenTool,
+  Pen,
+  Circle,
+  Square,
+  Eraser,
   BookOpen,
   ScanText,
   Columns2,
@@ -31,6 +36,11 @@ import {
 } from "lucide";
 createIcons({
   icons: {
+    PenTool,
+    Pen,
+    Circle,
+    Square,
+    Eraser,
     BookOpen,
     ScanText,
     Columns2,
@@ -151,6 +161,7 @@ function sync() {
   let pdf = mode === "pdf";
   for (let id of [
     "nav",
+    "autoBadge",
     "progress",
     "side",
     "undo",
@@ -168,6 +179,7 @@ function sync() {
   show("header", mode !== "home");
   show("docText", mode === "text" && !richMode);
   show("rich", richMode);
+  show("textAuto", mode === "text");
   show("richTools", richMode);
   document.title =
     (dirty ? "• " : "") + (name ? name + " — " : "") + "Paperdesk";
@@ -201,12 +213,17 @@ function remember() {
       );
     } catch {}
 }
-async function load(file) {
+async function load(file, recovered = null) {
   if (editing) {
     $("apply").click();
     if (editing) return;
   }
-  if (busy || (dirty && !(await ask("Discard unsaved changes?")))) return;
+  if (busy || drawing.busy) return;
+  if (dirty) {
+    await autosave.flush();
+    if (!autosave.safe && !(await ask("Discard unsaved changes?"))) return;
+  }
+  await autosave.flush();
   busy = true;
   try {
     let next,
@@ -266,7 +283,7 @@ async function load(file) {
                 ) &&
                 typeof m.text === "string" &&
                 /^#[0-9a-f]{6}$/i.test(m.color) &&
-                ["note", "highlight"].includes(m.type),
+                (["note", "highlight"].includes(m.type) || validDrawing(m)),
             )
           )
             throw Error("Invalid project");
@@ -303,6 +320,8 @@ async function load(file) {
           } catch {}
       }
     }
+    drawing.set("");
+    autosave.reset(recovered?.id);
     refToken++;
     clearTimeout(wait);
     closeRef();
@@ -353,12 +372,24 @@ async function load(file) {
         marks = notes.filter((m) => m.p >= 1 && m.p <= doc.numPages);
       await render();
       sidebar();
+      if (recovered?.pending) {
+        const d = recovered.pending;
+        point = d.point;
+        edit(d.index);
+        draft.value = d.text;
+        $("color").value = d.color;
+        $("size").value = d.size;
+        $("bold").checked = d.bold;
+        layoutBox();
+      }
     } else if (file) (richMode ? rich : text).focus();
+    else await autosave.recent();
   } finally {
     busy = false;
   }
 }
 function arm(v) {
+  if (v) drawing.set("");
   placing = v;
   paper.classList.toggle("place", v);
   $("add").classList.toggle("active", v);
@@ -366,12 +397,12 @@ function arm(v) {
   if (v) msg("Click the page to place a text box");
 }
 async function render() {
-  if (!doc) return;
+  if (!doc || drawing.busy) return;
   const anchor = stage.scrollTop / Math.max(1, paper.offsetHeight);
   const oldPage = paper.dataset.page;
   const id = ++renderId,
     p = await doc.getPage(page);
-  if (id !== renderId) return;
+  if (id !== renderId || drawing.busy) return;
   const v = p.getViewport({ scale: 1 }),
     w = stage.clientWidth - (innerWidth > 850 ? 46 : 22),
     h = stage.clientHeight - 46;
@@ -402,7 +433,7 @@ async function render() {
     viewport: vp,
     transform: [d, 0, 0, d, 0, 0],
   }).promise;
-  if (id !== renderId) return;
+  if (id !== renderId || drawing.busy) return;
   view = v;
   scale = vp.scale;
   selected = null;
@@ -443,6 +474,7 @@ function change() {
   redo = [];
   marks = marks.slice();
   dirty = true;
+  autosave.schedule();
 }
 function update() {
   paint();
@@ -453,8 +485,14 @@ function paint() {
   let host = $("marks");
   if (!host) return;
   host.replaceChildren();
+  drawing.paint();
   marks.forEach((m, i) => {
-    if (m.p !== page || (editing && editIndex === i)) return;
+    if (
+      drawingTypes.includes(m.type) ||
+      m.p !== page ||
+      (editing && editIndex === i)
+    )
+      return;
     const a = el("div");
     host.append(a);
     a.className = m.type;
@@ -640,7 +678,7 @@ on("highlight", () => {
   update();
 });
 function travel(from, to) {
-  if (!from.length || busy) return;
+  if (!from.length || busy || drawing.busy) return;
   to.push(snapshot());
   const target = from.pop();
   if (bytes !== target.bytes) {
@@ -650,12 +688,13 @@ function travel(from, to) {
   marks = target.marks;
 
   dirty = true;
+  autosave.schedule();
   update();
 }
 on("undo", () => travel(undo, redo));
 on("redo", () => travel(redo, undo));
 async function go(p, record = true) {
-  if (!doc || editing) return;
+  if (!doc || editing || drawing.busy) return;
   if (!Number.isInteger(p) || p < 1 || p > doc.numPages) {
     sync();
     return;
@@ -830,6 +869,7 @@ on("side", () => {
   sidebar();
 });
 function focus() {
+  drawing.set("");
   closeRef();
   let v = document.body.classList.toggle("focus");
   show("exit", v);
@@ -863,20 +903,33 @@ function download(data, filename, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 const base = () => name.replace(/\.[^.]+$/, "");
-async function exportPDF(range) {
-  const out = await PDFDocument.load(bytes),
+async function exportPDF(range, source = bytes, items = marks, reader = doc) {
+  const out = await PDFDocument.load(source),
     font = await out.embedFont(StandardFonts.Helvetica),
     boldFont = await out.embedFont(StandardFonts.HelveticaBold);
-  for (let n of new Set(marks.map((m) => m.p))) {
+  for (let n of new Set(items.map((m) => m.p))) {
     const p = out.getPage(n - 1),
-      v = (await doc.getPage(n)).getViewport({ scale: 1 }),
+      v = (await reader.getPage(n)).getViewport({ scale: 1 }),
       rot = degrees(v.rotation);
-    for (let m of marks.filter((m) => m.p === n)) {
+    for (let m of items.filter((m) => m.p === n)) {
       let [r, g, b] = m.color
           .slice(1)
           .match(/../g)
           .map((x) => parseInt(x, 16) / 255),
         color = rgb(r, g, b);
+      if (drawingTypes.includes(m.type)) {
+        const [x, y] = v.convertToPdfPoint(0, 0);
+        p.drawSvgPath(inkPath(m), {
+          x,
+          y,
+          rotate: rot,
+          scale: 1 / v.userUnit,
+          ...(m.type === "pen"
+            ? { color }
+            : { borderColor: color, borderWidth: m.size, borderLineCap: 1 }),
+        });
+        continue;
+      }
       const [x, y] = v.convertToPdfPoint(m.x, m.y + m.h);
       if (m.type === "highlight") {
         p.drawRectangle({
@@ -1027,10 +1080,11 @@ document.ondrop = (e) => {
 };
 rich.oninput = text.oninput = () => {
   dirty = true;
+  autosave.schedule();
   sync();
 };
 window.onbeforeunload = (e) => {
-  if (dirty || editing) {
+  if ((dirty || editing) && !autosave.safe) {
     e.preventDefault();
     e.returnValue = true;
   }
@@ -1050,6 +1104,7 @@ document.onkeydown = (e) => {
   }
   if (key === "escape" && document.activeElement === $("query")) return;
   if (key === "escape") {
+    drawing.set("");
     arm(false);
     show("menu", false);
     if (document.body.classList.contains("focus")) focus();
@@ -1097,6 +1152,7 @@ document.onkeydown = (e) => {
       $(id).click();
     }
   } else if (doc && !e.target.matches("input,select,textarea")) {
+    if (key === "d") $("draw").click();
     if (key === "arrowright" || key === "pagedown") $("next").click();
     if (key === "arrowleft" || key === "pageup") $("prev").click();
   }
@@ -1234,6 +1290,7 @@ function layoutBox() {
 }
 draft.oninput = $("size").oninput = $("bold").onchange = layoutBox;
 function endEdit() {
+  if (autosave.session.rev) autosave.schedule();
   editing = false;
   document.body.classList.remove("editing");
   show("edit", false);
@@ -1476,6 +1533,7 @@ function snapshot() {
   return { marks, bytes, pins, page };
 }
 async function switchSource(target) {
+  await autosave.flush();
   const next = await getDocument({
     data: target.bytes.slice(),
     useSystemFonts: true,
@@ -1495,13 +1553,14 @@ async function switchSource(target) {
   previous = [];
   following = [];
   dirty = true;
+  autosave.schedule();
   await old.loadingTask.destroy();
   sync();
   await render();
   await sidebar();
 }
 async function arrange(action, arg) {
-  if (!doc || busy) return;
+  if (!doc || busy || drawing.busy) return;
   busy = true;
   try {
     const out = await PDFDocument.load(bytes),
@@ -1514,12 +1573,14 @@ async function arrange(action, arg) {
       boxes = marks.map((m) =>
         m.p !== page
           ? m
-          : {
-              ...m,
-              x: Math.max(0, view.height - m.y - m.h),
-              y: m.x,
-              ...(m.type === "highlight" ? { w: m.h, h: m.w } : {}),
-            },
+          : drawingTypes.includes(m.type)
+            ? rotateDrawing(m, view.height)
+            : {
+                ...m,
+                x: Math.max(0, view.height - m.y - m.h),
+                y: m.x,
+                ...(m.type === "highlight" ? { w: m.h, h: m.w } : {}),
+              },
       );
     } else if (action === "delete") {
       if (order.length === 1) return msg("Keep at least one page.");
@@ -1773,7 +1834,16 @@ let wheelDelta = 0,
 stage.addEventListener(
   "wheel",
   (e) => {
-    if (!doc || editing || busy || e.ctrlKey || e.metaKey || !e.deltaY) return;
+    if (
+      !doc ||
+      editing ||
+      busy ||
+      drawing.busy ||
+      e.ctrlKey ||
+      e.metaKey ||
+      !e.deltaY
+    )
+      return;
     const now = performance.now(),
       down = e.deltaY > 0;
     if (now - turned < 450) return;
@@ -1805,3 +1875,95 @@ stage.addEventListener(
   },
   { passive: true },
 );
+
+import {
+  createDrawing,
+  drawingTypes,
+  inkPath,
+  validDrawing,
+  rotateDrawing,
+} from "./drawing.js";
+import { createAutosave } from "./autosave.js";
+
+const drawing = createDrawing({
+  get: () => ({ paper, view, scale, page, marks, busy }),
+  clear: () => arm(false),
+  commit: (m, removed) => {
+    change();
+    if (m) marks.push(m);
+    else marks = marks.filter((x) => !removed.has(x));
+    update();
+  },
+  notify: msg,
+});
+function captureDraft() {
+  if (mode === "home") return null;
+  const pdf = doc,
+    source = bytes,
+    items = marks,
+    content = pdf ? null : richMode ? writeRTF() : text.value;
+  const pending = editing
+    ? {
+        index: editIndex,
+        text: draft.value,
+        size: $("size").value,
+        color: $("color").value,
+        bold: $("bold").checked,
+        point,
+      }
+    : null;
+  const ext = pdf
+    ? "pdf"
+    : richMode
+      ? "rtf"
+      : name.toLowerCase().endsWith(".md")
+        ? "md"
+        : "txt";
+  return {
+    source,
+    record: {
+      name,
+      content,
+      marks: items,
+      pins,
+      page,
+      zoom: zoom.value,
+      pending,
+    },
+    filename: base() + " - working." + ext,
+    ext,
+    mime: pdf ? "application/pdf" : richMode ? "application/rtf" : "text/plain",
+    exportFile: () => (pdf ? exportPDF(null, source, items, pdf) : content),
+  };
+}
+async function restoreDraft(record, source) {
+  if (!source) {
+    await load(new File([record.content], record.name), record);
+    return;
+  }
+  let raw = "";
+  for (let n = 0; n < source.length; n += 32768)
+    raw += String.fromCharCode(...source.subarray(n, n + 32768));
+  const data = {
+    version: 1,
+    page: record.page,
+    pins: record.pins,
+    zoom: record.zoom,
+    notes: record.marks,
+    pdf: btoa(raw),
+  };
+  await load(
+    new File(
+      [JSON.stringify(data)],
+      record.name.replace(/\.pdf$/i, "") + ".paperdesk",
+    ),
+    record,
+  );
+}
+const autosave = createAutosave({
+  capture: captureDraft,
+  restore: restoreDraft,
+  confirmDelete: (n) => ask("Delete the local draft of " + n + "?"),
+  notify: msg,
+});
+draft.addEventListener("input", autosave.schedule);

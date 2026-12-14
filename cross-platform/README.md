@@ -1,4 +1,4 @@
-# Paperdesk 2.0 for Windows and the web
+# Paperdesk 2.1 for Windows and the web
 
 ## Start reading
 
@@ -7,6 +7,18 @@ Open Paperdesk.html in current Chrome or Edge. It works offline. To serve it fro
 On Windows 10 or 11 x64, extract the entire Windows ZIP and open Paperdesk.exe. Keep the files in the extracted folder together. This is a portable build without a publisher certificate. Windows may show a warning.
 
 Open a document, drop it into the window or choose **Try a sample PDF**. The app processes files on your device. It remembers PDF pages, bookmarks and zoom in local browser storage when available.
+
+## Autosave and recovery
+
+By default, Paperdesk saves an editable draft after a short pause. Reopen it under **Saved on this device** on the start screen. Use **×** to delete individual drafts. Drafts include the document and stay in the same browser profile or app. Clearing site data or removing the app can delete them. Keep a separate copy of important work.
+
+Click the save status or **… → Autosave settings**. In supported browsers such as Chrome on ChromeOS, use **Choose autosave file…** to keep a file updated during this session. Choose a new filename to protect your original. File autosave pauses if another app changes that file. Reconnect the file when resuming a draft. Exported PDFs have the drawing fixed onto the page. Resume the draft or reopen a saved project to edit the strokes.
+
+## Ink and shapes
+
+Choose **Draw** or press **D**. Use the Pen, Line, Circle, Rectangle or Eraser. Choose a color and width, then drag on a PDF. Hold Shift to snap lines to 45° steps or draw a square. **Done** or Escape returns to reading. Undo restores an erased stroke or shape.
+
+With a pressure-sensitive Chromebook pen, leave **Pressure** checked. Turn on **Pen only** to ignore palm touches, fingers and mouse input on the drawing surface. Pressure varies the width if your device and browser report it. Turn Pressure off for constant-width strokes.
 
 ## PDF tools
 

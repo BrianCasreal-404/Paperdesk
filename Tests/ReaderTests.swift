@@ -1,4 +1,4 @@
-// Use in-memory documents only. No open panels or personal documents are needed.
+// Use generated documents and disposable files. No open panels or personal documents are needed.
 func makeTestDocument() -> PDFDocument {
   let bytes = NSMutableData()
   var box = CGRect(x: 0, y: 0, width: 612, height: 792)
@@ -111,5 +111,89 @@ func exerciseReader() {
   assert(desk.activePage === scan.page(at: 0))
   assert(desk.pdf.currentPage != nil)
   print("Passed document switching")
+  let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    .appendingPathExtension("pdf")
+  let textFile = scratch.appendingPathExtension("txt")
+  defer {
+    try? FileManager.default.removeItem(at: scratch)
+    try? FileManager.default.removeItem(at: textFile)
+  }
+  let inkDoc = makeTestDocument()
+  try! inkDoc.dataRepresentation()!.write(to: scratch)
+  desk.automatic = true
+  desk.show(inkDoc, scratch, "pdf", nil)
+  flushEvents()
+  desk.setDrawing(true)
+  flushEvents()
+  assert(!desk.drawingRow.isHidden && desk.surface.frame.width > 100)
+  let ip = inkDoc.page(at: 0)!
+  func drag(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+    let location = desk.pdf.convert(desk.pdf.convert(NSPoint(x: x, y: y), from: ip), to: nil)
+    let event = NSEvent.mouseEvent(
+      with: type, location: location, modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: desk.w.windowNumber,
+      context: nil, eventNumber: 1, clickCount: 1, pressure: 0.5)!
+    assert(
+      desk.w.contentView!.hitTest(location) === desk.surface,
+      "Miss \(location) \(desk.surface.convert(desk.surface.bounds,to:nil)) hit \(String(describing:desk.w.contentView!.hitTest(location)))"
+    )
+    let target = desk.w.contentView!.hitTest(location)!
+    switch type {
+    case .leftMouseDown: target.mouseDown(with: event)
+    case .leftMouseDragged: target.mouseDragged(with: event)
+    case .leftMouseUp: target.mouseUp(with: event)
+    default: assertionFailure()
+    }
+    if type == .leftMouseDown {
+      assert(desk.surface.page === ip, "down missed \(desk.w.isKeyWindow) \(desk.surface.points)")
+    }
+    if type == .leftMouseUp { assert(desk.surface.page == nil, "up missed") }
+  }
+  for i in 0...3 {
+    desk.penTools.selectedSegment = i
+    let y = CGFloat(420 + i * 78)
+    drag(.leftMouseDown, 100, y)
+    drag(.leftMouseDragged, 140, y + 20)
+    drag(.leftMouseUp, 160, y + 60)
+  }
+  assert(
+    ip.annotations.filter { $0.type == "Ink" }.count == 4,
+    "\(ip.annotations.map{$0.type}) \(desk.hint.stringValue)")
+  func waitForSave() { RunLoop.current.run(until: Date().addingTimeInterval(1.6)) }
+  waitForSave()
+  assert(!desk.dirty)
+  let rd = PDFDocument(url: scratch)!
+  assert(rd.page(at: 0)!.annotations.filter { $0.type == "Ink" }.count == 4)
+  let img = rd.page(at: 0)!.thumbnail(of: NSSize(width: 612, height: 792), for: .mediaBox)
+  let bitmap = NSBitmapImageRep(data: img.tiffRepresentation!)!
+  // Check the center of the straight line, away from all printed content.
+  let sample = bitmap.colorAt(
+    x: 130 * bitmap.pixelsWide / 612, y: (792 - 528) * bitmap.pixelsHigh / 792)!.usingColorSpace(
+      .sRGB)!
+  assert(sample.blueComponent > sample.redComponent + 0.2, "Ink placement \(sample)")
+  desk.show(rd, scratch, "pdf", nil)
+  flushEvents()
+  desk.setDrawing(true)
+  desk.penTools.selectedSegment = 4
+  desk.finishInk(rd.page(at: 0)!, [InkPoint(p: NSPoint(x: 100, y: 420), width: 3)])
+  assert(rd.page(at: 0)!.annotations.count == 3, "Reopened ink must be erasable")
+  desk.back()
+  flushEvents()
+  assert(desk.doc!.page(at: 0)!.annotations.count == 4)
+  desk.forwardEdit()
+  flushEvents()
+  assert(desk.doc!.page(at: 0)!.annotations.count == 3)
+  let changed = makeTestDocument().dataRepresentation()!
+  try! changed.write(to: scratch, options: .atomic)
+  waitForSave()
+  assert(desk.dirty && desk.autoPaused && (try! Data(contentsOf: scratch)) == changed)
+  try! Data("one".utf8).write(to: textFile)
+  desk.show(nil, textFile, "txt", NSAttributedString(string: "one"))
+  desk.editor.string = "two"
+  desk.textDidChange(Notification(name: NSText.didChangeNotification, object: desk.editor))
+  waitForSave()
+  assert(!desk.dirty && (try! String(contentsOf: textFile, encoding: .utf8)) == "two")
+  print(
+    "Passed pointer drawing, shapes, eraser, undo, redo, PDF and text autosave and external edits")
 }
 exerciseReader()

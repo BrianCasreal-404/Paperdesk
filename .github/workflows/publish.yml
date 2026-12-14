@@ -1,6 +1,9 @@
 name: Publish Paperdesk
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['cross-platform/package.json']
 permissions:
   contents: read
 jobs:
@@ -19,6 +22,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run windows
       - run: |
+          cp ../Paperdesk-Mac.zip .
+          unzip -tq Paperdesk-Mac.zip
           zip Paperdesk-Web.zip Paperdesk.html README.md
           git -C .. archive -o cross-platform/Paperdesk-Web-Windows-Source.zip HEAD cross-platform
           unzip -t Paperdesk-Web-Windows-Source.zip
@@ -34,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pages: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -42,7 +48,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload v2.0.0 Paperdesk-*.zip --repo "$GITHUB_REPOSITORY" --clobber
+          set -euo pipefail
+          tag=v2.1.0
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+            gh release upload "$tag" Paperdesk-*.zip --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" Paperdesk-*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title 'Paperdesk 2.1 · Autosave and drawing' --notes 'Open [Paperdesk online](https://briancasreal-404.github.io/Paperdesk/) or download the ZIP for your device.
+
+          - Draw on PDFs with pressure-sensitive ink, straight lines, circles, rectangles and an eraser. In Chrome on a Chromebook, choose Draw and enable Pen only for handwriting.
+          - The Mac app autosaves existing editable files by default. Turn it off in the File menu or duplicate originals before editing.
+          - Web and Windows keep editable drafts on your device. Use Autosave settings to choose a working file in supported browsers. Reopen the draft to edit individual strokes.
+          - Mac requires Apple silicon and macOS 13 or later. The app is ad-hoc signed and has no Apple notarization. Windows x64 users should extract the full ZIP and launch Paperdesk.exe. The Windows build has no publisher certificate.'
+          fi
           mkdir site
           cp Paperdesk.html site/index.html
           cd site
@@ -59,3 +78,4 @@ jobs:
           git add index.html .nojekyll
           git diff --cached --quiet || git commit -m "Publish web reader from $GITHUB_SHA"
           git push origin gh-pages
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

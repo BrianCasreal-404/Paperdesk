@@ -28,6 +28,7 @@ let r = await build({
 let notices = [
   "pdfjs-dist/LICENSE",
   "pdf-lib/LICENSE.md",
+  "perfect-freehand/LICENSE",
   "lucide/LICENSE",
   "fflate/LICENSE",
   "tesseract.js/LICENSE.md",
