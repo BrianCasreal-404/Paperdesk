@@ -1,21 +1,51 @@
-# Paperdesk
+# Paperdesk 2.0
 
-Paperdesk is a native Mac app for reading PDFs, marking up pages, and editing notes. It uses Swift, AppKit, PDFKit, and Vision. Text recognition runs on the Mac. It allows you have a better experience on reading files such as PDFs than Apple's Preview.
+**[Download Paperdesk for Mac](https://github.com/BrianCasreal-404/Paperdesk/releases/latest/download/Paperdesk-Mac.zip)** · [Release notes](https://github.com/BrianCasreal-404/Paperdesk/releases/latest)
 
-## Run on Apple silicon
+Requires Apple silicon and macOS 13 or later. Unzip the download and move Paperdesk to Applications. This local build is ad-hoc signed and has no Apple notarization, so macOS may block it.
 
-The included Paperdesk-Mac.zip contains an ad-hoc signed build for macOS 13 or later. It is not notarized. To build locally, install Xcode Command Line Tools with the macOS 26 SDK or newer, then run these commands in the repository folder.
+Paperdesk is a native alternative to Apple’s Preview for PDFs, scans and notes. Built with Swift, AppKit, PDFKit and Vision, it recognizes text on your Mac.
+
+ Drop a document on the start screen or press **⌘O** to open one. The toolbar shows text formatting controls while you edit a text box and switches back to reading controls when you finish.
+
+## Reading and studying
+
+| To do this | Use |
+| --- | --- |
+| Jump to a page | **⌘L**, type a number and press Return |
+| Return from a jump or go forward | **⌘[** or **⌘]** |
+| Fit a page or fit its width | **⌘0** or **⌘1** |
+| Keep a diagram beside the text | **⇧⌘P** pins a snapshot on the right. Use the refresh button to replace it with the current page. |
+| Hide the toolbar and sidebar | **⇧⌘F** for Focus. Press **Esc** to return. |
+| Show or hide the sidebar | **⇧⌘L** |
+| Bookmark the current page | **⌘D** toggles a bookmark. Find bookmarks under **Notes**. |
+| Search | **⌘F** searches PDF text and added notes. Use **⌘G** or **⇧⌘G** to step through matches. Press **Esc** in Search to clear it. |
+| Listen to a selection or page | **⇧⌘R** starts or stops reading aloud. |
+
+Use **Pages** for thumbnails or **Outline** for a PDF's built-in table of contents. Paperdesk remembers your last reading position, zoom and bookmarks on this Mac by file path. Moving or renaming a file starts a new reading history. **File → Clear Recent Documents** clears the list on the start screen.
+
+## Editing PDFs
+
+- **Select precisely.** Drag over individual letters, double-click a word or triple-click a line. Extend the selection with Shift and the left or right arrow. Add Option to move by word. For selections spanning pages, use **… → Use Standard Selection**.
+- **Add text.** Choose **Add Text**, then click a page. Pick a font size, bold weight, preset color or custom color. Press **⌘Return** to apply or **Esc** to cancel. Click a saved box to edit it, drag to move it or hold Shift to move in a straight line. During editing, drag its border or hold Option while dragging. Text boxes are annotations. The printed text underneath stays intact.
+- **Review.** Select text and use the arrow beside Highlight to choose a color, underline or strike through. Click an entry under **Notes** to jump to it. **Export notes** saves your bookmarks and annotations in Markdown with page numbers.
+- **Read a scan.** Open **Text Lens** to recognize a scanned page on this Mac. Resize the text with **A−** and **A+**, then select a passage or copy everything. Check recognition for errors, especially in tables. Text Lens leaves the original page unchanged.
+- **Organize pages.** The **…** menu includes rotate, move, insert and delete. **⇧⌘E** extracts pages into a new PDF. Enter a list such as `2, 4–6, 9`. Duplicates are skipped. The original document stays open.
+- **Save.** Use **⌘S** to save edits or **⇧⌘S** to save a separate copy and keep working in the original. Paperdesk warns if the original has changed on disk. Encrypted PDFs open for reading only.
+
+## Other documents
+
+Use **⌘N** for a rich-text note. Paperdesk edits RTF, UTF-8 plain text and Markdown source. Word documents import into RTF and complex layouts or images may change. PNG, JPEG, TIFF and HEIC images open as single-page PDFs. Saving an import creates a separate document.
+
+## Run and build
+
+The included app is built for Apple silicon with macOS 13 or later. macOS 26 and later use native Liquid Glass controls. Earlier systems use a translucent toolbar. The build is signed locally and has no Apple notarization.
+
+To rebuild, install Xcode Command Line Tools with the macOS 26 SDK or newer. From the project folder run
 
 ```sh
 bash build.sh
 open Paperdesk.app
 ```
 
-## Working with PDFs
-
-- Drag to select letters or double-click a word. Use Shift with the arrow keys for characters and Option-Shift with the arrow keys for words.
-- Choose Add Text and click the page. Use Command-Return to apply or Escape to cancel. Drag a finished note to move it, or Option-drag while editing.
-- Highlight selected text, rotate pages, insert a PDF or image, and move or delete pages. Use Save Copy to preserve the original.
-- Open Text Lens to copy the current selection or extract text from a scanned page. Check recognized text for errors.
-
-Text boxes are annotations. They do not replace the original printed text. Paperdesk also edits UTF-8 plain text, Markdown source, and rich text. Word files import as rich text and complex layouts may change.
+Run `bash Tests/run.sh` from a logged-in Mac desktop to test the reader. It generates a four-page PDF and a sample image in memory, then checks selection, markup, undo, bookmarks, search, navigation, note placement, colors, page extraction and switching documents.
