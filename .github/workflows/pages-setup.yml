@@ -1,0 +1,21 @@
+name: Enable Paperdesk Pages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pages-setup.yml']
+permissions:
+  pages: write
+  contents: read
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enable the published gh-pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/pages" --silent; then
+            echo '{"source":{"branch":"gh-pages","path":"/"}}' | gh api -X POST "repos/$GITHUB_REPOSITORY/pages" --input -
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/pages" --jq '[.html_url,.status,.source]'

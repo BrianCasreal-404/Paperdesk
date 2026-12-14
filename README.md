@@ -1,12 +1,18 @@
 # Paperdesk 2.0
 
+[Windows x64](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.0.0/Paperdesk-Windows-x64.zip) · [Offline web app](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.0.0/Paperdesk-Web.zip) · [Web and Windows guide](cross-platform/README.md)
+
+Extract the full Windows ZIP and open Paperdesk.exe. For offline browser use, unzip the web app and open Paperdesk.html in Chrome or Edge.
+
+## Mac
+
 **[Download Paperdesk for Mac](https://github.com/BrianCasreal-404/Paperdesk/releases/latest/download/Paperdesk-Mac.zip)** · [Release notes](https://github.com/BrianCasreal-404/Paperdesk/releases/latest)
 
 Requires Apple silicon and macOS 13 or later. Unzip the download and move Paperdesk to Applications. This local build is ad-hoc signed and has no Apple notarization, so macOS may block it.
 
 Paperdesk is a native alternative to Apple’s Preview for PDFs, scans and notes. Built with Swift, AppKit, PDFKit and Vision, it recognizes text on your Mac.
 
- Drop a document on the start screen or press **⌘O** to open one. The toolbar shows text formatting controls while you edit a text box and switches back to reading controls when you finish.
+Drop a document on the start screen or press **⌘O** to open one. The toolbar shows text formatting controls while you edit a text box and switches back to reading controls when you finish.
 
 ## Reading and studying
 
