@@ -68,7 +68,7 @@ export function createAutosave({ capture, restore, confirmDelete, notify }) {
     session.rev++;
     status("Saving…");
     clearTimeout(timer);
-    timer = setTimeout(flush, 850);
+    timer = setTimeout(flush, session.link ? 850 : 400);
   }
   async function write(link, snap) {
     const data = await snap.exportFile();
@@ -172,7 +172,25 @@ export function createAutosave({ capture, restore, confirmDelete, notify }) {
     await queue;
     const list = $("localList");
     try {
-      const items = await transact((d) => d.getAll());
+      // Only keep draft summaries on the welcome screen. Release full histories
+      // between cursor steps and read the selected record again when opened.
+      const items = [];
+      await transact((d) => {
+        const cursor = d.openCursor();
+        cursor.onsuccess = () => {
+          const row = cursor.result;
+          if (!row) return;
+          const { id, time, name, edits } = row.value;
+          items.push({
+            id,
+            time,
+            name,
+            undo: edits?.undo.length,
+            redo: edits?.redo.length,
+          });
+          row.continue();
+        };
+      });
       list.replaceChildren();
       $("recovery").hidden = !items.length;
       for (const item of items.sort((a, b) => b.time - a.time)) {
@@ -182,11 +200,21 @@ export function createAutosave({ capture, restore, confirmDelete, notify }) {
         button.className = "resume";
         button.textContent = item.name;
         const small = document.createElement("small");
-        small.textContent = new Date(item.time).toLocaleString();
+        small.textContent =
+          new Date(item.time).toLocaleString() +
+          (item.undo != null
+            ? " · " + item.undo + " undo · " + item.redo + " redo"
+            : "");
         button.append(small);
         button.onclick = async () => {
           try {
-            await restore(item, await transact((d, s) => s.get(item.id)));
+            let draft, source;
+            await transact((d, s) => {
+              draft = d.get(item.id);
+              source = s.get(item.id);
+            });
+            if (!draft.result) throw Error("This draft was removed.");
+            await restore(draft.result, source.result);
           } catch (e) {
             notify("Could not restore this draft. " + e.message);
           }

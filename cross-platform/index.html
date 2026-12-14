@@ -21,7 +21,30 @@ main{gap:8px}header,#edit{height:50px;min-height:50px}#rich{background:white;bor
 #autoBadge,#textAuto{font-size:12px;color:#00665f;gap:4px;min-width:0}#autoBadge:before,#textAuto:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
 #autoBadge.warn,#textAuto.warn{color:#a34111}#autosave p{margin:14px 0;line-height:1.5;overflow-wrap:anywhere}#autosave hr{border:0;border-top:1px solid #ccd6de}
 #recovery{margin:16px auto;text-align:left;width:min(400px,83vw);background:#fff9;padding:14px 18px;border-radius:16px}#localList{max-height:180px;overflow:auto;margin-top:8px}#localList .entry{display:flex;align-items:center}#localList .resume{display:block;flex:1;text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis}#localList small{display:block;font-weight:400}
-@media(max-width:1130px){header span:not(#stats){display:none}#inks{display:none}#drawBar button{padding:7px}}@media(max-width:850px){.drawing aside{top:112px}#drawBar{font-size:12px}#weight{width:75px}}
+@media(max-width:1130px){header span:not(#stats){display:none}#drawBar button{padding:7px}}@media(max-width:850px){.drawing aside{top:112px}#drawBar{font-size:12px}#weight{width:75px}}
+#sheet{display:contents}
+.drawing #sheet{display:block;width:max-content;box-sizing:content-box}
+.drawing #stage{touch-action:none;overscroll-behavior:contain;overflow-anchor:none}
+.drawing #paper{transform-origin:0 0}
+.drawing.hand #stage,.drawing.hand #inkLayer{cursor:grab}
+.drawing.grabbing #stage,.drawing.grabbing #inkLayer{cursor:grabbing}
+#inkLayer{shape-rendering:geometricPrecision}
+#drawBar{padding:5px 9px;gap:4px;min-height:48px}
+#drawBar button[data-tool]{height:37px;min-width:39px;justify-content:center;gap:6px;border-radius:12px;font-size:12px;font-weight:500}
+#drawBar button[data-tool].active{background:#d6f1ec;color:#00665e;box-shadow:inset 0 0 0 1px #00847944}
+#drawBar button[data-tool] svg{width:19px;height:19px;stroke-width:1.85}
+#drawBar [data-tool="line"] svg{transform:rotate(-45deg)}
+#drawBar #drawDone{margin-left:auto}
+#drawBar .sep{margin-inline:5px}
+#drawBar input[type=checkbox]{width:16px;height:16px}
+#drawBar #inks button{height:21px;width:21px}
+#drawBar #toolHint{color:#456067;display:none}
+#drawBar.navigation #toolHint{display:block}
+#drawBar.navigation :is(#inks,#penColor,#weight,#pt,label){display:none}
+.resumeHint{font-size:12px;color:#52636f;margin:4px 0}
+@media(max-width:1250px){#drawBar [data-tool] span{display:none}#drawBar .sep{margin-inline:2px}}
+@media(max-width:980px){#drawBar #inks{display:none}#drawBar #weight{width:75px}}
+@media(max-width:760px){#drawBar{flex-wrap:wrap;border-radius:17px;justify-content:center}#drawBar .sep{display:none}#drawBar #drawDone{margin-left:0}}
 </style></head><body>
 <header hidden><button id="side" title="Toggle sidebar"><i data-lucide="panel-left"></i></button>
 <button id="open" title="Open"><i data-lucide="folder-open"></i><span>Open</span></button><button id="save" title="Save a copy"><i data-lucide="download"></i><span>Save</span></button>
@@ -31,25 +54,26 @@ main{gap:8px}header,#edit{height:50px;min-height:50px}#rich{background:white;bor
 <div class="spacer"></div><input id="query" type="search" placeholder="Search document"><button id="reference" title="Pin a reference page"><i data-lucide="columns-2"></i></button><button id="focus" title="Focus mode"><i data-lucide="maximize"></i></button></nav>
 <div id="richTools" hidden><button id="strong" title="Bold"><b>B</b></button><button id="em" title="Italic"><i>I</i></button><button id="under" title="Underline"><u>U</u></button></div><button id="textAuto" hidden>Autosave</button><span id="stats"></span><button id="more" title="Page tools and export"><i data-lucide="circle-ellipsis"></i></button></header>
 <section id="drawBar" hidden aria-label="Drawing tools">
-<button data-tool="pen" title="Pen"><i data-lucide="pen"></i>Pen</button>
-<button data-tool="line" title="Straight line · Shift snaps the angle"><i data-lucide="minus"></i>Line</button>
-<button data-tool="circle" title="Circle"><i data-lucide="circle"></i>Circle</button>
-<button data-tool="rect" title="Rectangle · Shift makes a square"><i data-lucide="square"></i>Rectangle</button>
-<button data-tool="erase" title="Erase a whole stroke or shape"><i data-lucide="eraser"></i>Eraser</button>
-<div class="sep"></div><div id="inks" class="row"></div><input type="color" id="penColor" value="#1643aa" title="Custom ink color"><input id="weight" type="range" min="0.5" max="14" step="0.5" value="3" aria-label="Stroke width"><output id="pt">3 pt</output>
-<label title="Use stylus pressure"><input id="pressure" type="checkbox" checked>Pressure</label><label title="Ignore fingers and mouse"><input id="penOnly" type="checkbox">Pen only</label>
-<button id="drawDone" class="primary">Done</button></section>
+<button data-tool="pen" aria-label="Pen" title="Pen"><i data-lucide="pen"></i><span>Pen</span></button>
+<button data-tool="line" aria-label="Line" title="Straight line · Shift snaps the angle"><i data-lucide="minus"></i><span>Line</span></button>
+<button data-tool="circle" aria-label="Circle" title="Circle"><i data-lucide="circle"></i><span>Circle</span></button>
+<button data-tool="rect" aria-label="Rectangle" title="Rectangle · Shift makes a square"><i data-lucide="rectangle-horizontal"></i><span>Rectangle</span></button>
+<button data-tool="erase" aria-label="Eraser" title="Erase a whole stroke or shape"><i data-lucide="eraser"></i><span>Eraser</span></button>
+<button data-tool="hand" aria-label="Hand" title="Move page · Hold Space and drag with any tool"><i data-lucide="hand"></i><span>Hand</span></button>
+<div class="sep"></div><span id="toolHint"></span><div id="inks" class="row"></div><input type="color" id="penColor" value="#1643aa" title="Custom ink color"><input id="weight" type="range" min="0.5" max="14" step="0.5" value="3" aria-label="Stroke width"><output id="pt">3 pt</output>
+<label title="Use pressure from a supported pen or trackpad"><input id="pressure" type="checkbox" checked>Pressure</label><label title="Write with a stylus, pan with a finger"><input id="penOnly" type="checkbox">Pen only</label>
+<button id="drawDone" class="primary"><i data-lucide="check"></i>Done</button></section>
 <div id="edit" hidden><b>Text box</b><input id="size" type="number" aria-label="Text size" min="6" max="96" value="15"><select id="ink" aria-label="Preset colors"></select><input type="color" title="Custom color" id="color" value="#000000"><label><input type="checkbox" id="bold"> Bold</label><div class="spacer"></div><button id="duplicate">Duplicate</button><button id="delete">Delete</button><button id="cancel">Cancel</button><button id="apply" class="primary">Done</button></div>
 <div id="menu" hidden><div id="pageActions"><button id="rotate">Rotate right</button><button id="insert">Insert PDF or image…</button><button id="move">Move page…</button><button id="remove">Delete page…</button><hr></div><button id="autoSettings">Autosave settings…</button><button id="print">Print…</button><button id="read">Read aloud / Stop</button><button id="project">Save editable project</button><button id="md">Export notes</button><button id="extract">Extract pages</button><button id="new">New text document</button><button id="close">Close document</button></div>
-<main><section id="home"><div class="welcome"><img width="112" height="112" src="data:image/png;base64,ICON_DATA" alt=""><h1>Paperdesk</h1><p>Drop a PDF, document or image here</p><div class="row"><button id="choose"><i data-lucide="folder-open"></i>Open Document</button><button id="blank"><i data-lucide="file-plus-2"></i>New Note</button></div><button id="sample">Try a sample PDF</button><section id="recovery" hidden><strong>Saved on this device</strong><div id="localList"></div></section></div></section>
+<main><section id="home"><div class="welcome"><img width="112" height="112" src="data:image/png;base64,ICON_DATA" alt=""><h1>Paperdesk</h1><p>Drop a PDF, document or image here</p><div class="row"><button id="choose"><i data-lucide="folder-open"></i>Open Document</button><button id="blank"><i data-lucide="file-plus-2"></i>New Note</button></div><button id="sample">Try a sample PDF</button><section id="recovery" hidden><strong>Saved on this device</strong><p class="resumeHint">Reopen a draft to continue editing with undo and redo.</p><div id="localList"></div></section></div></section>
 <aside hidden><div id="tabs" class="row"><button id="pages">Pages</button><button id="outline">Outline</button><button id="notes">Notes</button><button id="search">Find</button></div><small id="caption"></small><div id="list"></div></aside>
-<section id="stage" hidden><div id="paper"></div><div id="rich" role="textbox" aria-label="Rich text document" contenteditable="true" hidden></div><textarea id="docText" hidden aria-label="Document text"></textarea></section><section hidden id="ref"><div class="row"><b id="refTitle"></b><div class="spacer"></div><button id="smaller" title="Zoom out">−</button><button id="bigger" title="Zoom in">+</button><button id="refresh" title="Replace reference">↻</button><button id="unpin" title="Close reference">×</button></div><div id="refScroll"><canvas id="refCanvas"></canvas></div></section></main>
+<section id="stage" hidden><div id="sheet"><div id="paper"></div></div><div id="rich" role="textbox" aria-label="Rich text document" contenteditable="true" hidden></div><textarea id="docText" hidden aria-label="Document text"></textarea></section><section hidden id="ref"><div class="row"><b id="refTitle"></b><div class="spacer"></div><button id="smaller" title="Zoom out">−</button><button id="bigger" title="Zoom in">+</button><button id="refresh" title="Replace reference">↻</button><button id="unpin" title="Close reference">×</button></div><div id="refScroll"><canvas id="refCanvas"></canvas></div></section></main>
 <progress hidden id="progress"></progress><footer hidden><button id="back" title="Back"><i data-lucide="arrow-left"></i></button><button id="forward" title="Forward"><i data-lucide="arrow-right"></i></button><button id="prev" title="Previous page"><i data-lucide="chevron-left"></i></button><input id="num" aria-label="Page number" inputmode="numeric"><span id="total"></span><button id="next" title="Next page"><i data-lucide="chevron-right"></i></button><button id="bookmark" title="Bookmark page"><i data-lucide="bookmark"></i></button><button id="autoBadge" title="Autosave settings">Autosave</button><span id="status"></span><div class="spacer"></div><button id="minus" title="Zoom out"><i data-lucide="minus"></i></button><select id="zoom" aria-label="Zoom"><option value="fit">Fit page</option><option value="width">Fit width</option><option>75%</option><option>100%</option><option>125%</option><option>150%</option><option>200%</option><option>300%</option></select><button id="plus" title="Zoom in"><i data-lucide="plus"></i></button><button id="exit" hidden>Exit focus</button></footer>
 <input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.txt,.md,.rtf,.docx,.paperdesk" hidden>
 <textarea hidden id="content" aria-label="Text box" wrap="off"></textarea>
 <input type="file" id="append" hidden accept=".pdf,.png,.jpeg,.jpg">
 <dialog id="autosave"><h2>Autosave</h2><label><input id="enabled" type="checkbox" checked> Keep an editable draft on this device</label>
-<p id="autoDesc">Recent drafts appear on the start screen. They include your document and edits. Clearing site data deletes them.</p><hr><p id="targetInfo"></p>
+<p id="autoDesc">Saved on this device includes your document and up to 60 PDF edits, including deleted content. Reopen the draft to undo or redo. Delete drafts with × on the start screen. Clearing site data deletes them.</p><hr><p id="targetInfo"></p>
 <div class="row"><button id="linkFile">Choose autosave file…</button><button id="unlink">Stop file autosave</button><div class="spacer"></div><button class="primary" id="autoClose">Done</button></div></dialog>
 <dialog id="reader"><div class="row"><b>Text Lens</b><div class="spacer"></div><button id="less">A−</button><button id="larger">A+</button><button id="copy">Copy</button><button id="done">Done</button></div><textarea readonly id="recognized" aria-label="Recognized text"></textarea><small id="lensHint"></small></dialog>
 <dialog id="ask"><h2 id="question"></h2><input id="answer" placeholder="1, 3–5"><div class="row"><button id="no">Cancel</button><button id="yes" class="primary">Continue</button></div></dialog>

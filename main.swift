@@ -87,13 +87,13 @@ struct Entry {
   var annotation: PDFAnnotation? = nil
   var destination: PDFDestination? = nil
 }
-struct Place {
+struct Place: Codable {
   let page: Int
   let point: NSPoint
   let zoom: CGFloat
   let auto: Bool
 }
-struct Snapshot {
+struct Snapshot: Codable {
   let data: Data
   let place: Place
   let pins: Set<Int>
@@ -135,34 +135,165 @@ struct InkPoint {
   let p: NSPoint
   let width: CGFloat
 }
+// Render PDF ink in page coordinates at the current display resolution.
+// PDFKit still owns the standard annotations for printing and saving.
+func pageTransform(_ p: PDFPage, _ pdf: PDFView, _ view: NSView) -> CGAffineTransform {
+  func convert(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+    view.convert(pdf.convert(NSPoint(x: x, y: y), from: p), from: pdf)
+  }
+  let origin = convert(0, 0)
+  let right = convert(100, 0)
+  let up = convert(0, 100)
+  return CGAffineTransform(
+    a: (right.x - origin.x) / 100, b: (right.y - origin.y) / 100, c: (up.x - origin.x) / 100,
+    d: (up.y - origin.y) / 100, tx: origin.x, ty: origin.y)
+}
+final class VectorInkView: NSView {
+  var annotations = [PDFAnnotation]()
+  var resolution: CGFloat = 0
+  var transform = CGAffineTransform.identity
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  func update(_ page: PDFPage, _ pdf: PDFView, _ host: NSView, _ next: [PDFAnnotation]) {
+    if superview !== host { host.addSubview(self) }
+    let box = host.convert(pdf.convert(page.bounds(for: pdf.displayBox), from: page), from: pdf)
+    if frame != box { frame = box }
+    let matrix = pageTransform(page, pdf, self)
+    let pixels = convertToBacking(bounds).width
+    let changed =
+      abs(resolution - pixels) > 0.1 || transform != matrix
+      || !annotations.elementsEqual(next, by: { $0 === $1 })
+    if changed {
+      resolution = pixels
+      annotations = next
+      transform = matrix
+      needsDisplay = true
+    }
+    for a in next where a.shouldDisplay { a.shouldDisplay = false }
+  }
+  func detach() {
+    for a in annotations where a.page != nil { a.shouldDisplay = true }
+    removeFromSuperview()
+  }
+  override func draw(_ dirtyRect: NSRect) {
+    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    ctx.saveGState()
+    defer { ctx.restoreGState() }
+    ctx.setShouldAntialias(true)
+    ctx.concatenate(transform)
+    for a in annotations where a.bounds.applying(transform).intersects(dirtyRect) {
+      ctx.saveGState()
+      ctx.translateBy(x: a.bounds.minX, y: a.bounds.minY)
+      a.color.setStroke()
+      for path in a.paths ?? [] {
+        path.lineWidth = a.border?.lineWidth ?? 1
+        path.lineJoinStyle = .round
+        path.lineCapStyle = .round
+        path.stroke()
+      }
+      ctx.restoreGState()
+    }
+  }
+}
+
+struct SavedEdits: Codable {
+  let digest: Data
+  let revision: Int
+  let structure: Int
+  let undo: [Snapshot]
+  let redo: [Snapshot]
+}
+
 final class DrawingSurface: NSView {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   weak var desk: Desk?
   weak var page: PDFPage?
   var points = [InkPoint]()
   override var acceptsFirstResponder: Bool { true }
-  override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
-  override func scrollWheel(with e: NSEvent) { if page == nil { desk?.pdf.scrollWheel(with: e) } }
+  var spaceHeld = false
+  var panning: NSPoint?
+  var force: CGFloat?
+  var isHand: Bool { spaceHeld || desk?.penTools.selectedSegment == 5 }
+  override func resetCursorRects() {
+    addCursorRect(bounds, cursor: isHand ? .openHand : .crosshair)
+  }
+  override func scrollWheel(with e: NSEvent) {
+    if page == nil { desk?.pdf.documentView?.enclosingScrollView?.scrollWheel(with: e) }
+  }
+  override func magnify(with e: NSEvent) {
+    guard let pdf = desk?.pdf, page == nil else { return }
+    pdf.autoScales = false
+    pdf.scaleFactor = min(
+      pdf.maxScaleFactor, max(pdf.minScaleFactor, pdf.scaleFactor * (1 + e.magnification)))
+  }
   override func keyDown(with e: NSEvent) {
-    if e.keyCode == 53 { desk?.setDrawing(false) } else { super.keyDown(with: e) }
+    if e.keyCode == 49 {
+      spaceHeld = true
+      window?.invalidateCursorRects(for: self)
+    } else if e.keyCode == 53 {
+      desk?.setDrawing(false)
+    } else {
+      super.keyDown(with: e)
+    }
+  }
+  override func keyUp(with e: NSEvent) {
+    if e.keyCode == 49 {
+      spaceHeld = false
+      window?.invalidateCursorRects(for: self)
+    } else {
+      super.keyUp(with: e)
+    }
+  }
+  override func resignFirstResponder() -> Bool {
+    spaceHeld = false
+    return super.resignFirstResponder()
+  }
+  override func pressureChange(with e: NSEvent) {
+    guard page != nil, desk?.usePressure.state == .on, e.stage > 0 else { return }
+    force = min(1, max(0, CGFloat(e.pressure)))
   }
   override func mouseDown(with e: NSEvent) {
-    guard let d = desk,
-      let p = d.pdf.page(for: d.pdf.convert(e.locationInWindow, from: nil), nearest: false)
-    else { return }
+    guard let d = desk else { return }
     window?.makeFirstResponder(self)
+    if isHand {
+      panning = e.locationInWindow
+      NSCursor.closedHand.set()
+      return
+    }
+    guard let p = d.pdf.page(for: d.pdf.convert(e.locationInWindow, from: nil), nearest: false)
+    else { return }
     page = p
     points = []
+    force = nil
     sample(e)
   }
-  override func mouseDragged(with e: NSEvent) { sample(e) }
+  override func mouseDragged(with e: NSEvent) {
+    if let start = panning, let scroll = desk?.pdf.documentView?.enclosingScrollView {
+      let clip = scroll.contentView
+      let from = clip.convert(start, from: nil)
+      let to = clip.convert(e.locationInWindow, from: nil)
+      let pos = NSPoint(x: clip.bounds.minX + from.x - to.x, y: clip.bounds.minY + from.y - to.y)
+      clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: pos, size: clip.bounds.size)).origin)
+      scroll.reflectScrolledClipView(clip)
+      panning = e.locationInWindow
+      return
+    }
+    sample(e)
+  }
   override func mouseUp(with e: NSEvent) {
+    if panning != nil {
+      panning = nil
+      window?.invalidateCursorRects(for: self)
+      return
+    }
     guard let page = page, let d = desk else { return }
     sample(e)
     if page.document === d.doc { d.finishInk(page, points) }
     resetInput()
   }
   func resetInput() {
+    force = nil
+    panning = nil
+    spaceHeld = false
     points = []
     page = nil
     needsDisplay = true
@@ -175,8 +306,11 @@ final class DrawingSurface: NSView {
     v.y = min(bounds.maxY, max(bounds.minY, v.y))
     let tool = d.penTools.selectedSegment
     let pressure: CGFloat =
-      e.subtype == .tabletPoint && d.usePressure.state == .on ? CGFloat(e.pressure) : 0.5
-    let width = d.inkWidth * (tool == 0 ? 0.24 + 1.52 * pressure : 1)
+      d.usePressure.state == .on
+      ? (e.subtype == .tabletPoint ? CGFloat(e.pressure) : force ?? 0.5) : 0.5
+    let rawWidth = d.inkWidth * (tool == 0 ? 0.24 + 1.52 * pressure : 1)
+    let width = max(
+      0.5, (((points.last?.width ?? rawWidth) * 0.25 + 0.75 * rawWidth) * 2).rounded() / 2)
     if let first = points.first, (1...3).contains(tool) {
       let dx = v.x - first.p.x
       let dy = v.y - first.p.y
@@ -206,19 +340,25 @@ final class DrawingSurface: NSView {
     }
     let samples = Desk.inkVertices(points, tool)
     d.inkWell.color.setStroke()
-    var last: NSPoint?
-    for sample in samples {
-      let v = convert(d.pdf.convert(sample.p, from: page), from: d.pdf)
-      if let start = last {
-        let path = NSBezierPath()
-        path.lineCapStyle = .round
-        path.lineWidth = sample.width * d.pdf.scaleFactor
-        path.move(to: start)
-        path.line(to: v)
-        path.stroke()
+    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    ctx.saveGState()
+    defer { ctx.restoreGState() }
+    ctx.setShouldAntialias(true)
+    ctx.concatenate(pageTransform(page, d.pdf, self))
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
+    var width: CGFloat = 0
+    for i in 1..<samples.count {
+      let v = samples[i]
+      if v.width != width {
+        if width > 0 { ctx.strokePath() }
+        ctx.setLineWidth(v.width)
+        width = v.width
+        ctx.move(to: samples[i - 1].p)
       }
-      last = v
+      ctx.addLine(to: v.p)
     }
+    ctx.strokePath()
   }
 }
 
@@ -540,10 +680,107 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
   var pdfbar = NSStackView(), textbar = NSStackView(), bar = NSStackView()
   var file: URL?, format = "pdf"
   // MARK: - Drawing and autosave
+  var inkViews = [ObjectIdentifier: VectorInkView]()
+  var visibleInk: [PDFAnnotation] { inkViews.values.flatMap { $0.annotations } }
+  var historyDirectory = FileManager.default.urls(
+    for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(
+      "Paperdesk/Edit History", isDirectory: true)
+  let historyWriter = DispatchQueue(label: "Paperdesk.History", qos: .utility)
+  func historyPath(_ file: URL) -> URL {
+    historyDirectory.appendingPathComponent(keyFor(file)).appendingPathExtension("edits")
+  }
+  var currentDigest: Data?
+  func storeHistory(_ data: Data? = nil) {
+    guard let file = file, let d = doc, !d.isEncrypted, !dirty else { return }
+    if let data = data { currentDigest = Data(SHA256.hash(data: data)) }
+    guard let digest = currentDigest else { return }
+    let archive = SavedEdits(
+      digest: digest, revision: revision, structure: structure, undo: undoList, redo: redoList)
+    let dest = historyPath(file)
+    let dir = historyDirectory
+    historyWriter.async { [weak self] in
+      let fm = FileManager.default
+      do {
+        if archive.undo.isEmpty && archive.redo.isEmpty {
+          if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+          return
+        }
+        try fm.createDirectory(
+          at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let data = try encoder.encode(archive)
+        try data.write(to: dest, options: .atomic)
+        let list = try fm.contentsOfDirectory(
+          at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])
+        var total = data.count
+        let older = list.filter { $0 != dest && $0.pathExtension == "edits" }.compactMap {
+          u -> (URL, Date, Int)? in
+          guard
+            let info = try? u.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+          else { return nil }
+          return (u, info.contentModificationDate ?? .distantPast, info.fileSize ?? 0)
+        }.sorted { $0.1 > $1.1 }
+        for (index, item) in older.enumerated() {
+          total += item.2
+          if total > 256 * 1024 * 1024 || index >= 19 { try? fm.removeItem(at: item.0) }
+        }
+      } catch {
+        DispatchQueue.main.async {
+          if self?.file == file {
+            self?.hint.stringValue = "Saved PDF • Could not keep edit history"
+          }
+        }
+      }
+    }
+  }
+  func resumeEdits() {
+    currentDigest = nil
+    guard let file = file, let d = doc, !d.isEncrypted else { return }
+    historyWriter.sync {}
+    let path = historyPath(file)
+    guard FileManager.default.fileExists(atPath: path.path),
+      let data = try? Data(contentsOf: file, options: .mappedIfSafe)
+    else { return }
+    let digest = Data(SHA256.hash(data: data))
+    guard let raw = try? Data(contentsOf: path, options: .mappedIfSafe),
+      let record = try? PropertyListDecoder().decode(SavedEdits.self, from: raw),
+      record.digest == digest
+    else { return }
+    currentDigest = digest
+    undoList = record.undo
+    redoList = record.redo
+    savedRevision = record.revision
+    revision = record.revision
+    savedStructure = record.structure
+    structure = record.structure
+    nextRevision = max(nextRevision, revision, (undoList + redoList).map { $0.revision }.max() ?? 0)
+    hint.stringValue = "History restored • ⌘Z undo • ⇧⌘Z redo"
+  }
+  @objc func forgetEdits() {
+    guard let file = file, doc != nil,
+      alert(
+        "Clear edit history for this PDF?",
+        "This removes undo and redo steps from this Mac. The PDF stays unchanged.",
+        ["Clear History", "Cancel"]) == 0
+    else { return }
+    historyWriter.sync {}
+    let path = historyPath(file)
+    if FileManager.default.fileExists(atPath: path.path) {
+      do { try FileManager.default.removeItem(at: path) } catch {
+        _ = alert("Couldn’t clear history", error.localizedDescription)
+        return
+      }
+    }
+    undoList = []
+    redoList = []
+    hint.stringValue = "Undo and redo history cleared"
+  }
   let surface = DrawingSurface()
   let inkWell = NSColorWell()
   let penTools = NSSegmentedControl(
-    labels: ["Pen", "Line", "Circle", "Rectangle", "Eraser"], trackingMode: .selectOne, target: nil,
+    labels: ["Pen", "Line", "Circle", "Rectangle", "Eraser", "Hand"], trackingMode: .selectOne,
+    target: nil,
     action: nil)
   let nib = NSPopUpButton()
   let usePressure = NSButton(checkboxWithTitle: "Pressure", target: nil, action: nil)
@@ -552,12 +789,23 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
   var drawing: Bool { surface.superview != nil }
   func makeDrawingRow() -> NSView {
     surface.desk = self
+    surface.pressureConfiguration = NSPressureConfiguration(pressureBehavior: .primaryGeneric)
+    penTools.segmentStyle = .rounded
+    penTools.target = self
+    penTools.action = #selector(changeTool)
+    for (i, icon) in [
+      "pencil.tip", "line.diagonal", "circle", "rectangle", "eraser", "hand.raised",
+    ].enumerated() {
+      let name = penTools.label(forSegment: i) ?? ""
+      penTools.setImage(symbol(icon, 15), forSegment: i)
+      penTools.setToolTip(i == 5 ? "Pan • Space and drag" : name, forSegment: i)
+    }
     penTools.selectedSegment = 0
     inkWell.color = NSColor(srgbRed: 0.085, green: 0.26, blue: 0.67, alpha: 1)
     inkWell.widthAnchor.constraint(equalToConstant: 48).isActive = true
     inkWell.toolTip = "Ink color"
     usePressure.state = .on
-    usePressure.toolTip = "Use the pressure reported by a drawing tablet"
+    usePressure.toolTip = "Use pressure from a Force Touch trackpad or a drawing tablet"
     nib.addItems(withTitles: ["0.5", "1", "2", "3", "4", "6", "8", "10", "14"])
     nib.selectItem(withTitle: "3")
     let row = stack([
@@ -568,8 +816,15 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     result.isHidden = true
     return result
   }
+  @objc func changeTool() {
+    w.makeFirstResponder(surface)
+    w.invalidateCursorRects(for: surface)
+    hint.stringValue =
+      surface.isHand ? "Drag to move the page" : "Space + drag to pan • Esc to finish"
+  }
   func setDrawing(_ enable: Bool) {
     if enable {
+      if penTools.selectedSegment >= 4 { penTools.selectedSegment = 0 }
       guard let d = doc, !d.isEncrypted, d.allowsCommenting, commit() else {
         hint.stringValue = "Drawing requires an editable PDF."
         return
@@ -582,7 +837,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
       surface.autoresizingMask = [.width, .height]
       pdf.addSubview(surface, positioned: .above, relativeTo: nil)
       w.makeFirstResponder(surface)
-      hint.stringValue = "Drag to draw • Shift constrains lines and rectangles • Esc to finish"
+      hint.stringValue = "Drag to draw • Space + drag to pan • Shift constrains shapes"
     } else {
       surface.resetInput()
       surface.removeFromSuperview()
@@ -602,8 +857,9 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
       let x = (a.p.x + b.p.x) / 2
       let y = (a.p.y + b.p.y) / 2
       let r = abs(b.p.x - a.p.x) / 2
-      return (0...96).map { i in
-        let angle = CGFloat(i) * CGFloat.pi / 48
+      let segments = max(96, Int(ceil(sqrt(r) * 16)))
+      return (0...segments).map { i in
+        let angle = CGFloat(i) * CGFloat.pi * 2 / CGFloat(segments)
         return pt(x + cos(angle) * r, y + sin(angle) * r)
       }
     }
@@ -648,9 +904,11 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
       guard !ids.isEmpty, checkpoint(comment: true) else { return }
       for a in p.annotations {
         if let id = a.value(forAnnotationKey: Self.inkGroup) as? String, ids.contains(id) {
+          a.shouldDisplay = true
           p.removeAnnotation(a)
         }
       }
+      refresh()
       hint.stringValue = "Drawing erased • ⌘Z to undo"
       return
     }
@@ -692,6 +950,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     }
     groups[previousKey]?.add(path)
     for annotation in groups.values { p.addAnnotation(annotation) }
+    refresh()
     hint.stringValue = "Drawing added • ⌘Z to undo"
   }
   var autosaveJob: DispatchWorkItem?
@@ -821,6 +1080,9 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     if let fileMenu = m.items.first(where: { $0.title == "File" })?.submenu {
       fileMenu.addItem(
         withTitle: "Toggle Autosave", action: #selector(toggleAutomatic), keyEquivalent: ""
+      ).target = self
+      fileMenu.addItem(
+        withTitle: "Clear PDF Edit History…", action: #selector(forgetEdits), keyEquivalent: ""
       ).target = self
       fileMenu.addItem(.separator())
       fileMenu.addItem(
@@ -990,6 +1252,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     remember()
     return confirm()
   }
+  func applicationWillTerminate(_ notification: Notification) { historyWriter.sync {} }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     remember()
@@ -1146,6 +1409,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     transition = false
     dirty = false
     resume()
+    resumeEdits()
     updateUI()
     autosaveButton.isEnabled = doc?.isEncrypted != true
     if doc?.isEncrypted == true {
@@ -1260,6 +1524,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
         savedStructure = structure
         remember()
         fileDate = modified(u)
+        storeHistory(data)
       }
       if !automaticWrite { recent(u) }
       hint.stringValue = (automaticWrite ? "Autosaved " : "Saved ") + u.lastPathComponent
@@ -1358,6 +1623,12 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     future = []
     apply(item.place)
     dirty = revision != savedRevision
+    if !dirty, let url = file, fileDate == modified(url) {
+      if currentDigest == nil, let fileData = try? Data(contentsOf: url, options: .mappedIfSafe) {
+        currentDigest = Data(SHA256.hash(data: fileData))
+      }
+      storeHistory()
+    }
     hint.stringValue = redo ? "Edit restored" : "Edit undone"
     invalidateLists()
     refresh()
@@ -1505,12 +1776,14 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
       / max(1, p.rotation % 180 == 0 ? b.width : b.height)
   }
   func serialized(_ d: PDFDocument) -> Data? {
-    let notes = live.values.compactMap { $0.note }.filter { !$0.shouldDisplay }
+    let notes = (live.values.compactMap { $0.note } + visibleInk).filter { !$0.shouldDisplay }
     for a in notes { a.shouldDisplay = true }
     defer { for a in notes { a.shouldDisplay = false } }
     return d.dataRepresentation().map(completeFontLengths)
   }
   func clearOverlays() {
+    inkViews.values.forEach { $0.detach() }
+    inkViews.removeAll()
     for v in live.values {
       v.note?.shouldDisplay = true
       v.removeFromSuperview()
@@ -1550,7 +1823,19 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     if let current = activePage, !pages.contains(where: { $0 === current }) {
       pages.append(current)
     }
+    var activeInk = Set<ObjectIdentifier>()
     for p in pages {
+      let key = ObjectIdentifier(p)
+      let ink = p.annotations.filter {
+        $0.type == "Ink" && $0.value(forAnnotationKey: Self.inkGroup) is String
+          && ($0.shouldDisplay || inkViews[key] != nil)
+      }
+      if !ink.isEmpty {
+        activeInk.insert(key)
+        let layer = inkViews[key] ?? VectorInkView()
+        layer.update(p, pdf, host, ink)
+        inkViews[key] = layer
+      }
       for a in p.annotations
       where a.type == "FreeText"
         && (a.userName == "Paperdesk"
@@ -1592,6 +1877,9 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
           lastAdded = nil
         }
       }
+    }
+    for id in Array(inkViews.keys) where !activeInk.contains(id) {
+      inkViews.removeValue(forKey: id)?.detach()
     }
     for id in Array(live.keys) where !keep.contains(id) {
       if let v = live.removeValue(forKey: id) {
@@ -2023,7 +2311,7 @@ class Desk: NSObject, AVSpeechSynthesizerDelegate, NSApplicationDelegate, NSWind
     }
     if focusMode { toggleFocus() }
     let n = index
-    let onPage = live.values.compactMap { $0.note }.filter {
+    let onPage = (live.values.compactMap { $0.note } + visibleInk).filter {
       $0.page === original && !$0.shouldDisplay
     }
     for note in onPage { note.shouldDisplay = true }

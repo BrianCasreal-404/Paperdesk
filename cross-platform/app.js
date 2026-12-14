@@ -3,6 +3,9 @@ import "pdfjs-dist/build/pdf.worker.mjs";
 import { PDFDocument, StandardFonts, rgb, degrees, BlendMode } from "pdf-lib";
 import {
   createIcons,
+  Hand,
+  Check,
+  RectangleHorizontal,
   PenTool,
   Pen,
   Circle,
@@ -36,6 +39,9 @@ import {
 } from "lucide";
 createIcons({
   icons: {
+    Hand,
+    Check,
+    RectangleHorizontal,
     PenTool,
     Pen,
     Circle,
@@ -311,7 +317,10 @@ async function load(file, recovered = null) {
           isEvalSupported: false,
           useWasm: false,
         }).promise;
-        if (!project)
+        if (recovered) {
+          notes = recovered.marks;
+          prefs = recovered;
+        } else if (!project)
           try {
             prefs =
               JSON.parse(
@@ -342,8 +351,11 @@ async function load(file, recovered = null) {
     if (formatted) rich.append(formatted);
     text.value = value;
     marks = notes;
-    undo = [];
-    redo = [];
+    const revive = (stack) =>
+      (stack || []).map((s) => ({ ...s, bytes: s.bytes ?? raw }));
+    undo = revive(recovered?.edits?.undo);
+    redo = revive(recovered?.edits?.redo);
+    paper.removeAttribute("data-page");
     dirty = false;
     page = clamp(
       Number.isInteger(prefs.page) ? prefs.page : 1,
@@ -356,7 +368,9 @@ async function load(file, recovered = null) {
         )
       : [];
     $("query").value = "";
-    zoom.value = prefs.zoom || "fit";
+    if (recovered && /^\d+(\.\d+)?%$/.test(prefs.zoom))
+      setZoom(parseFloat(prefs.zoom));
+    else zoom.value = prefs.zoom || "fit";
     if (!zoom.value) zoom.value = "fit";
     delete paper.dataset.page;
     paper.replaceChildren();
@@ -371,6 +385,14 @@ async function load(file, recovered = null) {
       if (notes.some((m) => m.p < 1 || m.p > doc.numPages))
         marks = notes.filter((m) => m.p >= 1 && m.p <= doc.numPages);
       await render();
+      if (recovered?.position) {
+        const r = stage.getBoundingClientRect();
+        drawing.panTo({
+          ...recovered.position,
+          x: r.left + stage.clientWidth / 2,
+          y: r.top + stage.clientHeight / 2,
+        });
+      }
       sidebar();
       if (recovered?.pending) {
         const d = recovered.pending;
@@ -396,13 +418,28 @@ function arm(v) {
 
   if (v) msg("Click the page to place a text box");
 }
-async function render() {
-  if (!doc || drawing.busy) return;
-  const anchor = stage.scrollTop / Math.max(1, paper.offsetHeight);
+function resumeRender(id, target) {
+  setTimeout(() => {
+    if (id !== renderId || !doc) return;
+    if (drawing.busy) resumeRender(id, target);
+    else render(target).catch(fail);
+  }, 70);
+}
+async function render(target = null) {
+  if (!doc) return;
+  if (drawing.busy) {
+    resumeRender(++renderId, target);
+    return;
+  }
+
   const oldPage = paper.dataset.page;
   const id = ++renderId,
     p = await doc.getPage(page);
-  if (id !== renderId || drawing.busy) return;
+  if (id !== renderId) return;
+  if (drawing.busy) {
+    resumeRender(id, target);
+    return;
+  }
   const v = p.getViewport({ scale: 1 }),
     w = stage.clientWidth - (innerWidth > 850 ? 46 : 22),
     h = stage.clientHeight - 46;
@@ -411,7 +448,7 @@ async function render() {
       ? Math.min(w / v.width, h / v.height)
       : zoom.value === "width"
         ? w / v.width
-        : parseInt(zoom.value) / 100;
+        : parseFloat(zoom.value) / 100;
   const vp = p.getViewport({ scale: Math.max(0.01, s) }),
     d = Math.min(
       Math.max(devicePixelRatio, 1.5),
@@ -433,7 +470,15 @@ async function render() {
     viewport: vp,
     transform: [d, 0, 0, d, 0, 0],
   }).promise;
-  if (id !== renderId || drawing.busy) return;
+  if (id !== renderId) return;
+  if (drawing.busy) {
+    resumeRender(id, target);
+    return;
+  }
+  const anchor =
+    +oldPage === page && paper.offsetHeight
+      ? target || drawing.position()
+      : null;
   view = v;
   scale = vp.scale;
   selected = null;
@@ -446,9 +491,21 @@ async function render() {
     layoutBox();
     draft.focus({ preventScroll: true });
   }
-  stage.scrollTop = +oldPage === page ? anchor * vp.height : 0;
   paper.dataset.page = page;
-  stage.scrollLeft = 0;
+  drawing.layout();
+  if (anchor) drawing.panTo(anchor);
+  else if (drawing.tool) {
+    const r = stage.getBoundingClientRect();
+    drawing.panTo({
+      u: 0.5,
+      v: 0,
+      x: r.left + stage.clientWidth / 2,
+      y: r.top + 18,
+    });
+  } else {
+    stage.scrollTop = 0;
+    stage.scrollLeft = 0;
+  }
   sync();
   await new TextLayer({
     textContentSource: p.streamTextContent(),
@@ -679,12 +736,16 @@ on("highlight", () => {
 });
 function travel(from, to) {
   if (!from.length || busy || drawing.busy) return;
-  to.push(snapshot());
-  const target = from.pop();
+  const target = from.at(-1);
   if (bytes !== target.bytes) {
     busy = true;
-    return switchSource(target).finally(() => (busy = false));
+    return switchSource(target, () => {
+      to.push(snapshot());
+      from.pop();
+    }).finally(() => (busy = false));
   }
+  to.push(snapshot());
+  from.pop();
   marks = target.marks;
 
   dirty = true;
@@ -810,7 +871,20 @@ async function sidebar() {
     for (let p of [...pins].sort((a, b) => a - b))
       row("Bookmark · Page " + p, p);
     marks.forEach((m, i) => {
-      let a = row("Page " + m.p + " · " + (m.text || "Highlight"), m.p);
+      let a = row(
+        "Page " +
+          m.p +
+          " · " +
+          (m.text ||
+            {
+              pen: "Handwriting",
+              rect: "Rectangle",
+              line: "Line",
+              circle: "Circle",
+            }[m.type] ||
+            "Highlight"),
+        m.p,
+      );
       let b = el("small");
       b.textContent = "Remove";
       b.onclick = (e) => {
@@ -879,7 +953,15 @@ on("exit", focus);
 let resize;
 new ResizeObserver(() => {
   clearTimeout(resize);
-  if (doc) resize = setTimeout(() => render().catch(fail), 120);
+  const resized = () => {
+    if (!doc) return;
+    if (busy || drawing.busy) {
+      resize = setTimeout(resized, 120);
+      return;
+    }
+    render().catch(fail);
+  };
+  if (doc) resize = setTimeout(resized, 120);
 }).observe(stage);
 zoom.onchange = () => {
   remember();
@@ -911,7 +993,12 @@ async function exportPDF(range, source = bytes, items = marks, reader = doc) {
     const p = out.getPage(n - 1),
       v = (await reader.getPage(n)).getViewport({ scale: 1 }),
       rot = degrees(v.rotation);
+    let sliceStart = performance.now();
     for (let m of items.filter((m) => m.p === n)) {
+      if (performance.now() - sliceStart > 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        sliceStart = performance.now();
+      }
       let [r, g, b] = m.color
           .slice(1)
           .match(/../g)
@@ -919,7 +1006,7 @@ async function exportPDF(range, source = bytes, items = marks, reader = doc) {
         color = rgb(r, g, b);
       if (drawingTypes.includes(m.type)) {
         const [x, y] = v.convertToPdfPoint(0, 0);
-        p.drawSvgPath(inkPath(m), {
+        p.drawSvgPath(drawing.path(m), {
           x,
           y,
           rotate: rot,
@@ -1532,7 +1619,7 @@ window.speechSynthesis?.getVoices();
 function snapshot() {
   return { marks, bytes, pins, page };
 }
-async function switchSource(target) {
+async function switchSource(target, recordHistory) {
   await autosave.flush();
   const next = await getDocument({
     data: target.bytes.slice(),
@@ -1545,6 +1632,7 @@ async function switchSource(target) {
   listId++;
   observer?.disconnect();
   const old = doc;
+  recordHistory();
   doc = next;
   bytes = target.bytes;
   pins = target.pins;
@@ -1624,11 +1712,11 @@ async function arrange(action, arg) {
       pins: pins.map(map).filter(Boolean),
       marks: boxes.map((m) => ({ ...m, p: map(m.p) })).filter((m) => m.p),
     };
-    const before = snapshot();
-    await switchSource(target);
-    undo.push(before);
-    if (undo.length > 60) undo.shift();
-    redo = [];
+    await switchSource(target, () => {
+      undo.push(snapshot());
+      if (undo.length > 60) undo.shift();
+      redo = [];
+    });
     sync();
   } finally {
     busy = false;
@@ -1839,6 +1927,7 @@ stage.addEventListener(
       editing ||
       busy ||
       drawing.busy ||
+      drawing.tool ||
       e.ctrlKey ||
       e.metaKey ||
       !e.deltaY
@@ -1885,17 +1974,58 @@ import {
 } from "./drawing.js";
 import { createAutosave } from "./autosave.js";
 
+function setZoom(percent) {
+  const value = Math.min(500, Math.max(25, Math.round(percent))) + "%";
+  const old = zoom.querySelector("[data-custom]");
+  if (old) old.remove();
+  if (![...zoom.options].some((o) => o.value === value)) {
+    const o = new Option(value, value);
+    o.dataset.custom = "true";
+    zoom.add(o);
+  }
+  zoom.value = value;
+}
 const drawing = createDrawing({
+  zoomAt: (factor, anchor) => {
+    setZoom(scale * factor * 100);
+    remember();
+    render(anchor).catch(fail);
+  },
   get: () => ({ paper, view, scale, page, marks, busy }),
   clear: () => arm(false),
   commit: (m, removed) => {
     change();
     if (m) marks.push(m);
     else marks = marks.filter((x) => !removed.has(x));
-    update();
+    // Pen previews become the finished vector paths in place.
+    if (!m) update();
+    else {
+      sync();
+      if (tab === "notes") sidebar();
+    }
   },
   notify: msg,
 });
+// IndexedDB keeps shared references within a record. A null source means the
+// current document. Limit storage for older page arrangements independently.
+function editHistory() {
+  const seen = new Set([bytes]);
+  let budget = 48 * 1024 * 1024;
+  function keep(stack) {
+    const result = [];
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const s = stack[i];
+      if (!seen.has(s.bytes)) {
+        if (s.bytes.byteLength > budget) break;
+        budget -= s.bytes.byteLength;
+        seen.add(s.bytes);
+      }
+      result.unshift({ ...s, bytes: s.bytes === bytes ? null : s.bytes });
+    }
+    return result;
+  }
+  return { undo: keep(undo), redo: keep(redo) };
+}
 function captureDraft() {
   if (mode === "home") return null;
   const pdf = doc,
@@ -1925,6 +2055,8 @@ function captureDraft() {
       name,
       content,
       marks: items,
+      edits: pdf ? editHistory() : null,
+      position: pdf ? drawing.position() : null,
       pins,
       page,
       zoom: zoom.value,
@@ -1941,22 +2073,8 @@ async function restoreDraft(record, source) {
     await load(new File([record.content], record.name), record);
     return;
   }
-  let raw = "";
-  for (let n = 0; n < source.length; n += 32768)
-    raw += String.fromCharCode(...source.subarray(n, n + 32768));
-  const data = {
-    version: 1,
-    page: record.page,
-    pins: record.pins,
-    zoom: record.zoom,
-    notes: record.marks,
-    pdf: btoa(raw),
-  };
   await load(
-    new File(
-      [JSON.stringify(data)],
-      record.name.replace(/\.pdf$/i, "") + ".paperdesk",
-    ),
+    new File([source], record.name, { type: "application/pdf" }),
     record,
   );
 }

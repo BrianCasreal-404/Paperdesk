@@ -1,12 +1,16 @@
-# Paperdesk 2.1
+# Paperdesk 2.2
 
-**[Open Paperdesk in your browser](https://briancasreal-404.github.io/Paperdesk/)** · [Download for Mac](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.1.0/Paperdesk-Mac.zip)
+**[Open Paperdesk in your browser](https://briancasreal-404.github.io/Paperdesk/)** · [Download for Mac](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.2.0/Paperdesk-Mac.zip)
 
 Open a PDF or try the sample. Documents stay on your device.
 
-[Windows x64](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.1.0/Paperdesk-Windows-x64.zip) · [Offline web app](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.1.0/Paperdesk-Web.zip) · [Web and Windows guide](cross-platform/README.md)
+[Windows x64](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.2.0/Paperdesk-Windows-x64.zip) · [Offline web app](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.2.0/Paperdesk-Web.zip) · [Web and Windows guide](cross-platform/README.md)
 
 Extract the full Windows ZIP and open Paperdesk.exe. For offline browser use, unzip the web app and open Paperdesk.html in Chrome or Edge.
+
+## Handwriting on the web and Windows
+
+Choose **Draw**. Turn on **Pressure** with a compatible Chromebook stylus or pressure-sensitive Apple Pencil in a browser that reports pen pressure. Use **Pen only** to write with your stylus and pan with a finger. Drag two fingers to move, pinch to zoom, or hold Space and drag. After closing, resume the draft under **Saved on this device** in the same app or browser profile to recover undo and redo. An exported PDF has its ink fixed to the page.
 
 ## Mac
 
@@ -22,7 +26,9 @@ Drop a document on the start screen or press **⌘O** to open one. The toolbar s
 
 **Autosave is on by default.** Paperdesk updates an existing editable PDF, TXT, Markdown or RTF file about a second after you stop editing. Finish a PDF text box with **⌘Return** to save it. For a new document, imported image or Word document, save once to choose a destination. To keep an original untouched, duplicate it before editing or switch off autosave in **File → Toggle Autosave**. If the file changes in another app, autosave pauses. Use **⇧⌘S** to keep your edits separately.
 
-Choose **Draw** and drag on a PDF with the Pen, Line, Circle or Rectangle tool. Set the ink color and width. Pressure works with supported drawing tablets. Hold Shift for a horizontal or vertical line or a square. The eraser removes whole Paperdesk strokes and shapes, including after reopening the PDF. Use **⌘Z** to undo and **Done** to return to text selection.
+Choose **Draw** and drag on a PDF with the Pen, Line, Circle or Rectangle tool. Set the ink color and width. Use **Pressure** with a Force Touch trackpad or pressure-sensitive drawing tablet. Use **Hand**, hold Space and drag, or scroll the trackpad to move around a zoomed page without leaving Draw. Hold Shift for a horizontal or vertical line or a square. The eraser removes whole Paperdesk strokes and shapes, including after reopening the PDF. Use **⌘Z** to undo and **Done** to return to text selection.
+
+**Reopen the same saved PDF** on this Mac for undo and redo. Press **⌘Z** or **⇧⌘Z**. Paperdesk keeps up to 15 recent PDF edits per file, subject to size limits. A file moved or modified outside Paperdesk starts a fresh history. Previous versions can contain deleted content. They stay in the local Application Support folder. Choose **File → Clear PDF Edit History** to remove the history for the open PDF. A PDF you share does not include this separate history.
 
 ## Reading and studying
 

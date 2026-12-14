@@ -21,19 +21,32 @@ export function validDrawing(m) {
 }
 const round = (x) => Math.round(x * 100) / 100;
 const pair = ([x, y]) => round(x) + " " + round(y);
-export function inkPath(m, final = true) {
+// Stable overlapping sections bound the work per input frame, even for long flourishes.
+// Both the live preview and the PDF writer use the same outline.
+const section = 96;
+function contour(m, points) {
+  const outline = getStroke(points, {
+    size: m.size * 1.45,
+    thinning: m.pressure ? 0.72 : 0,
+    simulatePressure: false,
+    smoothing: m.flow ? 0.25 : 0.56,
+    streamline: m.flow ? 0.06 : 0.34,
+    last: true,
+  });
+  return outline.length ? "M " + outline.map(pair).join(" L ") + " Z " : "";
+}
+export function inkPath(m) {
   const points = m.points;
   if (m.type === "pen") {
-    const contour = getStroke(points, {
-      size: m.size * 1.45,
-      thinning: m.pressure ? 0.72 : 0,
-      simulatePressure: false,
-      smoothing: 0.56,
-      streamline: 0.34,
-      last: final,
-    });
-    if (!contour.length) return "";
-    return "M " + contour.map(pair).join(" L ") + " Z";
+    if (!m.flow) return contour(m, points);
+    let d = "";
+    for (
+      let start = 0;
+      start < Math.max(points.length - 1, 1);
+      start += section
+    )
+      d += contour(m, points.slice(start, start + section + 1));
+    return d;
   }
   const [x, y] = points[0],
     [u, v] = points.at(-1);
@@ -111,7 +124,7 @@ export function shapeEndpoint(a, b, type, shift, view) {
   }
   return [a[0] + dx, a[1] + dy, 0.5];
 }
-export function createDrawing({ get, commit, clear, notify }) {
+export function createDrawing({ get, commit, clear, zoomAt }) {
   const $ = (id) => document.getElementById(id);
   let tool = "",
     active = null,
@@ -119,6 +132,41 @@ export function createDrawing({ get, commit, clear, notify }) {
     paths = new Map(),
     frame = 0,
     cache = new WeakMap();
+  const stage = $("stage"),
+    sheet = $("sheet");
+  let space = false,
+    gesture = null,
+    lastPen = -Infinity,
+    deviceForce = null;
+  const fingers = new Map();
+  const boxes = new WeakMap();
+  function cursor() {
+    document.body.classList.toggle(
+      "hand",
+      !!tool && (tool === "hand" || space),
+    );
+    document.body.classList.toggle("grabbing", !!gesture);
+  }
+  function layout() {
+    sheet.style.padding = tool
+      ? Math.round(stage.clientHeight / 2) +
+        "px " +
+        Math.round(stage.clientWidth / 2) +
+        "px"
+      : "";
+  }
+  function panTo(anchor) {
+    const rect = get().paper.getBoundingClientRect();
+    stage.scrollLeft += rect.left + anchor.u * rect.width - anchor.x;
+    stage.scrollTop += rect.top + anchor.v * rect.height - anchor.y;
+  }
+  function position(x, y) {
+    const s = stage.getBoundingClientRect(),
+      r = get().paper.getBoundingClientRect();
+    x ??= s.left + stage.clientWidth / 2;
+    y ??= s.top + stage.clientHeight / 2;
+    return { x, y, u: (x - r.left) / r.width, v: (y - r.top) / r.height };
+  }
   const choices = [...document.querySelectorAll("[data-tool]")];
   const colors = ["#172534", "#1643aa", "#00796b", "#dd3240", "#8537c6"];
   for (const color of colors) {
@@ -143,9 +191,38 @@ export function createDrawing({ get, commit, clear, notify }) {
   };
   function set(name) {
     if (active) finish(null, true);
+    if (gesture) endGesture(true);
+    fingers.clear();
+    const changed = !!tool !== !!name;
+    const anchor =
+      changed && get().view && get().paper.offsetWidth ? position() : null;
     tool = name;
+    if (!tool) {
+      space = false;
+      lastPen = -Infinity;
+    }
+    cursor();
     document.body.classList.toggle("drawing", !!tool);
     $("drawBar").hidden = !tool;
+    if (changed) {
+      layout();
+      if (anchor) {
+        const r = stage.getBoundingClientRect();
+        if (tool && $("zoom").value === "fit") {
+          anchor.v = 0;
+          anchor.y = r.top + 18;
+        }
+        panTo(anchor);
+      }
+    }
+    $("drawBar").classList.toggle(
+      "navigation",
+      tool === "hand" || tool === "erase",
+    );
+    $("toolHint").textContent =
+      tool === "hand"
+        ? "Drag to move · Pinch to zoom"
+        : "Drag across a stroke to erase";
     $("draw").classList.toggle("active", !!tool);
     for (const b of choices) {
       b.classList.toggle("active", b.dataset.tool === name);
@@ -184,32 +261,184 @@ export function createDrawing({ get, commit, clear, notify }) {
       paths.set(m, path);
     }
   }
-  function coords(e) {
-    const rect = layer.getBoundingClientRect(),
-      { view } = get();
+  // Pointer Events deliver pressure from active Chromebook pens and Apple Pencil.
+  // Some WebKit trackpads additionally send force changes with mouse events.
+  stage.addEventListener("webkitmouseforcechanged", (e) => {
+    if (tool && Number.isFinite(e.webkitForce))
+      deviceForce = Math.min(1, Math.max(0, (e.webkitForce - 1) / 2));
+  });
+  stage.addEventListener("webkitmouseforcewillbegin", (e) => {
+    if (tool) e.preventDefault();
+  });
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (
+        !tool ||
+        e.code !== "Space" ||
+        e.target.closest?.("input,textarea,select,[contenteditable]") ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      space = true;
+      e.preventDefault();
+      cursor();
+    },
+    true,
+  );
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "Space") {
+      space = false;
+      cursor();
+    }
+  });
+  window.addEventListener("blur", () => {
+    space = false;
+    deviceForce = null;
+    fingers.clear();
+    if (gesture) endGesture(true);
+    if (active) finish(null, false);
+    cursor();
+  });
+  function center() {
+    const [a, b] = [...fingers.values()];
+    if (!b) return { ...a, d: 0 };
+    return {
+      x: (a.x + b.x) / 2,
+      y: (a.y + b.y) / 2,
+      d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    };
+  }
+  function endGesture(cancel) {
+    const g = gesture;
+    gesture = null;
+    cursor();
+    if (!g) return;
+    get().paper.style.transform = "";
+    if (!cancel && g.factor !== 1) zoomAt(g.factor, g.anchor);
+    else panTo(g.anchor);
+  }
+  function capture(e, element) {
+    if (e.isTrusted) element.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+  stage.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (!tool || get().busy) return;
+      const touch = e.pointerType === "touch";
+      if (e.pointerType === "pen") {
+        if (gesture) {
+          endGesture(true);
+          fingers.clear();
+        }
+        lastPen = performance.now();
+      }
+      if (touch && active?.pointer === "pen") {
+        e.preventDefault();
+        return;
+      }
+      if (touch) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const multi = touch && fingers.size >= 2;
+      if (
+        !multi &&
+        tool !== "hand" &&
+        !space &&
+        e.button !== 1 &&
+        !(
+          touch &&
+          ($("penOnly").checked ||
+            performance.now() - lastPen < 8000 ||
+            !layer.contains(e.target))
+        )
+      )
+        return;
+      if (active?.pointer === "touch" && multi) finish(null, true);
+      if (active) return;
+      capture(e, stage);
+      e.stopPropagation();
+      if (gesture && gesture.factor !== 1) return;
+      const p = touch ? center() : { x: e.clientX, y: e.clientY, d: 0 };
+      gesture = {
+        id: e.pointerId,
+        touch,
+        anchor: position(p.x, p.y),
+        d: p.d,
+        factor: 1,
+      };
+      cursor();
+    },
+    true,
+  );
+  stage.addEventListener(
+    "pointermove",
+    (e) => {
+      if (fingers.has(e.pointerId))
+        fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (
+        !gesture ||
+        !(gesture.touch ? fingers.has(e.pointerId) : gesture.id === e.pointerId)
+      )
+        return;
+      const p = gesture.touch ? center() : { x: e.clientX, y: e.clientY };
+      const { anchor, d } = gesture;
+      anchor.x = p.x;
+      anchor.y = p.y;
+      if (d && p.d) {
+        const { scale, paper } = get();
+        gesture.factor = Math.max(0.25, Math.min(5, (scale * p.d) / d)) / scale;
+        paper.style.transform = "scale(" + gesture.factor + ")";
+      }
+      panTo(anchor);
+      e.preventDefault();
+    },
+    true,
+  );
+  function release(e) {
+    if (!gesture) {
+      fingers.delete(e.pointerId);
+      return;
+    }
+    const involved = gesture.touch
+      ? fingers.has(e.pointerId)
+      : gesture.id === e.pointerId;
+    fingers.delete(e.pointerId);
+    if (!involved) return;
+    endGesture(e.type === "pointercancel");
+    fingers.clear();
+  }
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+    stage.addEventListener(type, release, true);
+  function coords(e, rect, view) {
+    let p = 0.5;
+    if (e.pointerType === "mouse" && deviceForce != null) p = deviceForce;
+    else if (e.pointerType !== "touch" && e.pressure > 0)
+      p = Math.min(1, e.pressure);
     return [
       Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) *
         view.width,
       Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) *
         view.height,
-      e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5,
+      p,
     ];
   }
   function begin(e) {
-    const { page, paper, busy } = get();
+    const { page, paper, busy, view } = get();
     if (
       !tool ||
       busy ||
+      gesture ||
       page !== +paper.dataset.page ||
       (e.button !== 0 && e.button !== 5) ||
       ($("penOnly").checked && e.pointerType !== "pen")
     )
       return;
+
     if (active && e.pointerType === "pen" && active.pointer === "touch")
       finish(null, true);
     if (active) return;
-    e.preventDefault();
-    layer.setPointerCapture(e.pointerId);
+    capture(e, layer);
+    const rect = layer.getBoundingClientRect();
     const type = e.button === 5 ? "erase" : tool;
     const m = {
       p: page,
@@ -221,11 +450,14 @@ export function createDrawing({ get, commit, clear, notify }) {
       size: +$("weight").value,
       text: "",
       color: $("penColor").value,
-      points: [coords(e)],
-      pressure: e.pointerType === "pen" && $("pressure").checked,
+      flow: true,
+      points: [coords(e, rect, view)],
+      pressure: e.pointerType !== "touch" && $("pressure").checked,
     };
     active = {
       id: e.pointerId,
+      offset: 0,
+      frozen: [],
       m,
       pointer: e.pointerType,
       removed: new Set(),
@@ -239,8 +471,9 @@ export function createDrawing({ get, commit, clear, notify }) {
       tolerance = 8 / get().scale;
     for (const [m, p] of paths) {
       if (active.removed.has(m)) continue;
-      const b = p.getBBox(),
+      const b = boxes.get(p) || p.getBBox(),
         r = tolerance + m.size;
+      boxes.set(p, b);
       if (
         x < b.x - r ||
         x > b.x + b.width + r ||
@@ -260,62 +493,107 @@ export function createDrawing({ get, commit, clear, notify }) {
   }
   function preview() {
     frame = 0;
-    if (active?.preview)
-      active.preview.setAttribute("d", inkPath(active.m, false));
+    if (!active?.preview) return;
+    const { m, preview, frozen } = active;
+    if (m.type !== "pen") {
+      preview.setAttribute("d", inkPath(m));
+      return;
+    }
+    while (m.points.length > active.offset + section + 1) {
+      const chunk = addPath(layer, m);
+      chunk.setAttribute(
+        "d",
+        contour(m, m.points.slice(active.offset, active.offset + section + 1)),
+      );
+      frozen.push(chunk);
+      active.offset += section;
+    }
+    preview.setAttribute("d", contour(m, m.points.slice(active.offset)));
   }
   function move(e) {
     if (!active || active.id !== e.pointerId) return;
-    const { m } = active;
+    const { m } = active,
+      { scale, view } = get(),
+      rect = layer.getBoundingClientRect();
     const events = e.getCoalescedEvents?.();
     for (const event of events?.length ? events : [e]) {
-      const v = coords(event),
+      const v = coords(event, rect, view),
         last = m.points.at(-1);
       if (m.type === "erase") {
-        erase(v);
+        const distance = Math.hypot(v[0] - last[0], v[1] - last[1]) * scale;
+        const steps = Math.min(200, Math.max(1, Math.ceil(distance / 6)));
+        for (let i = 1; i <= steps; i++)
+          erase([
+            last[0] + ((v[0] - last[0]) * i) / steps,
+            last[1] + ((v[1] - last[1]) * i) / steps,
+          ]);
+        m.points[0] = v;
         continue;
       }
       if (m.type === "pen") {
-        if (Math.hypot(last[0] - v[0], last[1] - v[1]) * get().scale < 0.45)
-          continue;
-        if (!event.pressure) v[2] = last[2];
+        if (Math.hypot(last[0] - v[0], last[1] - v[1]) * scale < 0.32) continue;
+        if (!event.pressure && deviceForce == null) v[2] = last[2];
         m.points.push(v);
       } else
-        m.points[1] = shapeEndpoint(
-          m.points[0],
-          v,
-          m.type,
-          e.shiftKey,
-          get().view,
-        );
+        m.points[1] = shapeEndpoint(m.points[0], v, m.type, e.shiftKey, view);
     }
     if (!frame && active.preview) frame = requestAnimationFrame(preview);
   }
   function finish(e, cancel) {
     if (!active || (e && e.pointerId !== active.id)) return;
     if (e && !cancel) move(e);
-    const { m, removed } = active;
-    active = null;
+    const { m, removed, preview: path, frozen, pointer } = active;
+    if (pointer === "pen") lastPen = performance.now();
+    deviceForce = null;
     cancelAnimationFrame(frame);
     frame = 0;
-    if (cancel || m.p !== get().page) return paint();
-    if (m.type === "erase") {
-      if (removed.size) commit(null, removed);
-      else paint();
+    if (!cancel && path) preview();
+    active = null;
+    const [a, b] = m.points;
+    if (
+      cancel ||
+      m.p !== get().page ||
+      (path &&
+        m.type !== "pen" &&
+        (!b || Math.hypot(a[0] - b[0], a[1] - b[1]) < 1))
+    ) {
+      frozen.forEach((p) => p.remove());
+      path?.remove();
+      for (const old of removed) paths.get(old).style.visibility = "";
       return;
     }
-    const [a, b] = m.points;
-    if (m.type !== "pen" && (!b || Math.hypot(a[0] - b[0], a[1] - b[1]) < 1))
-      return paint();
+    if (!path) {
+      for (const old of removed) {
+        paths.get(old).remove();
+        paths.delete(old);
+      }
+      if (removed.size) commit(null, removed);
+      return;
+    }
+    if (frozen.length) {
+      const d = [...frozen, path].map((p) => p.getAttribute("d")).join("");
+      frozen.forEach((p) => p.remove());
+      path.setAttribute("d", d);
+    }
+    cache.set(m, path.getAttribute("d"));
+    paths.set(m, path);
     commit(m);
   }
   return {
     set,
+    path(m) {
+      if (!cache.has(m)) cache.set(m, inkPath(m));
+      return cache.get(m);
+    },
     paint,
+    position,
+    panTo,
+    layout,
     get tool() {
       return tool;
     },
     get busy() {
-      return !!active;
+      return !!active || !!gesture;
     },
   };
 }

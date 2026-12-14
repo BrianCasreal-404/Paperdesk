@@ -118,6 +118,11 @@ func exerciseReader() {
     try? FileManager.default.removeItem(at: scratch)
     try? FileManager.default.removeItem(at: textFile)
   }
+  desk.historyDirectory = scratch.appendingPathExtension("history")
+  defer {
+    desk.historyWriter.sync {}
+    try? FileManager.default.removeItem(at: desk.historyDirectory)
+  }
   let inkDoc = makeTestDocument()
   try! inkDoc.dataRepresentation()!.write(to: scratch)
   desk.automatic = true
@@ -126,6 +131,8 @@ func exerciseReader() {
   desk.setDrawing(true)
   flushEvents()
   assert(!desk.drawingRow.isHidden && desk.surface.frame.width > 100)
+  assert((0...5).allSatisfy { desk.penTools.image(forSegment: $0) != nil })
+  assert(desk.surface.pressureConfiguration?.pressureBehavior == .primaryGeneric)
   let ip = inkDoc.page(at: 0)!
   func drag(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
     let location = desk.pdf.convert(desk.pdf.convert(NSPoint(x: x, y: y), from: ip), to: nil)
@@ -144,11 +151,20 @@ func exerciseReader() {
     case .leftMouseUp: target.mouseUp(with: event)
     default: assertionFailure()
     }
-    if type == .leftMouseDown {
+    if type == .leftMouseDown && !desk.surface.isHand {
       assert(desk.surface.page === ip, "down missed \(desk.w.isKeyWindow) \(desk.surface.points)")
     }
     if type == .leftMouseUp { assert(desk.surface.page == nil, "up missed") }
   }
+  desk.penTools.selectedSegment = 0
+  drag(.leftMouseDown, 100, 430)
+  desk.surface.force = 0.08
+  drag(.leftMouseDragged, 130, 435)
+  let thin = desk.surface.points.last!.width
+  desk.surface.force = 0.96
+  drag(.leftMouseDragged, 160, 440)
+  assert(desk.surface.points.last!.width > thin * 1.6)
+  desk.surface.resetInput()
   for i in 0...3 {
     desk.penTools.selectedSegment = i
     let y = CGFloat(420 + i * 78)
@@ -159,6 +175,17 @@ func exerciseReader() {
   assert(
     ip.annotations.filter { $0.type == "Ink" }.count == 4,
     "\(ip.annotations.map{$0.type}) \(desk.hint.stringValue)")
+  desk.penTools.selectedSegment = 5
+  let clip = desk.pdf.documentView!.enclosingScrollView!.contentView
+  let oldOrigin = clip.bounds.origin
+  drag(.leftMouseDown, 120, 460)
+  drag(.leftMouseDragged, 120, 520)
+  drag(.leftMouseUp, 120, 520)
+  assert(
+    clip.bounds.origin != oldOrigin && ip.annotations.count == 4, "Hand must pan without inking")
+  desk.penTools.selectedSegment = 0
+  desk.refresh()
+  assert(desk.visibleInk.count == 4)
   func waitForSave() { RunLoop.current.run(until: Date().addingTimeInterval(1.6)) }
   waitForSave()
   assert(!desk.dirty)
@@ -173,10 +200,42 @@ func exerciseReader() {
   assert(sample.blueComponent > sample.redComponent + 0.2, "Ink placement \(sample)")
   desk.show(rd, scratch, "pdf", nil)
   flushEvents()
+  assert(desk.undoList.count == 4 && desk.redoList.isEmpty, "Resume saved edits")
+  desk.back()
+  waitForSave()
+  assert(desk.doc!.page(at: 0)!.annotations.count == 3)
+  desk.show(PDFDocument(url: scratch)!, scratch, "pdf", nil)
+  flushEvents()
+  assert(
+    desk.undoList.count == 3 && desk.redoList.count == 1, "Preserve redo when closing after undo")
+  desk.forwardEdit()
+  waitForSave()
+  assert(desk.doc!.page(at: 0)!.annotations.count == 4)
+  let restored = PDFDocument(url: scratch)!
+  desk.show(restored, scratch, "pdf", nil)
+  flushEvents()
+  desk.refresh()
+  let layer = desk.inkViews[ObjectIdentifier(restored.page(at: 0)!)]!
+  let firstWidth = layer.convertToBacking(layer.bounds).width
+  desk.pdf.autoScales = false
+  desk.pdf.scaleFactor *= 1.4
+  flushEvents()
+  desk.refresh()
+  assert(layer.convertToBacking(layer.bounds).width > firstWidth * 1.3)
+  let onScreen = layer.bitmapImageRepForCachingDisplay(in: layer.bounds)!
+  layer.cacheDisplay(in: layer.bounds, to: onScreen)
+  let pos = NSPoint(x: 130, y: 528).applying(layer.transform)
+  let pixel = onScreen.colorAt(
+    x: Int(pos.x * CGFloat(onScreen.pixelsWide) / layer.bounds.width),
+    y: Int((1 - pos.y / layer.bounds.height) * CGFloat(onScreen.pixelsHigh)))!.usingColorSpace(
+      .sRGB)!
+  assert(
+    pixel.alphaComponent > 0.5 && pixel.blueComponent > pixel.redComponent + 0.2,
+    "Crisp ink at zoom \(pixel)")
   desk.setDrawing(true)
   desk.penTools.selectedSegment = 4
-  desk.finishInk(rd.page(at: 0)!, [InkPoint(p: NSPoint(x: 100, y: 420), width: 3)])
-  assert(rd.page(at: 0)!.annotations.count == 3, "Reopened ink must be erasable")
+  desk.finishInk(restored.page(at: 0)!, [InkPoint(p: NSPoint(x: 100, y: 420), width: 3)])
+  assert(restored.page(at: 0)!.annotations.count == 3, "Reopened ink must be erasable")
   desk.back()
   flushEvents()
   assert(desk.doc!.page(at: 0)!.annotations.count == 4)
@@ -187,6 +246,9 @@ func exerciseReader() {
   try! changed.write(to: scratch, options: .atomic)
   waitForSave()
   assert(desk.dirty && desk.autoPaused && (try! Data(contentsOf: scratch)) == changed)
+  desk.show(PDFDocument(url: scratch)!, scratch, "pdf", nil)
+  assert(desk.undoList.isEmpty && desk.redoList.isEmpty, "Reject history for external replacement")
+  print("Passed Hand, pressure configuration, vector display at zoom and saved undo/redo")
   try! Data("one".utf8).write(to: textFile)
   desk.show(nil, textFile, "txt", NSAttributedString(string: "one"))
   desk.editor.string = "two"

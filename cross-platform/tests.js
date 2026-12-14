@@ -52,17 +52,73 @@ window.requestAnimationFrame = (fn) =>
       );
     send("pointerup", ...end, 0);
   }
+  const pointer = (target, type, id, x, y, device = "touch", pressure = 0.5) =>
+    target.dispatchEvent(
+      new PointerEvent("pointer" + type, {
+        pointerId: id,
+        pointerType: device,
+        clientX: x,
+        clientY: y,
+        button: 0,
+        buttons: 1,
+        pressure,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  check(
+    document.querySelectorAll("#drawBar [data-tool] svg").length === 6,
+    "icon buttons",
+  );
+  const startLeft = stage.scrollLeft,
+    startTop = stage.scrollTop;
+  drawing.set("hand");
+  pointer(layer, "down", 5, 380, 320, "mouse");
+  pointer(layer, "move", 5, 310, 270, "mouse");
+  pointer(layer, "up", 5, 310, 270, "mouse");
+  check(
+    stage.scrollLeft > startLeft + 60 &&
+      stage.scrollTop > startTop + 40 &&
+      !marks.length,
+    "hand pan",
+  );
+  drawing.set("pen");
+  document.body.dispatchEvent(
+    new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true }),
+  );
+  pointer(layer, "down", 6, 310, 270, "mouse");
+  pointer(layer, "move", 6, 380, 320, "mouse");
+  pointer(layer, "up", 6, 380, 320, "mouse");
+  document.body.dispatchEvent(
+    new KeyboardEvent("keyup", { code: "Space", key: " ", bubbles: true }),
+  );
+  check(
+    Math.abs(stage.scrollLeft - startLeft) < 2 && !marks.length,
+    "space drag",
+  );
+  pointer(layer, "down", 31, 350, 200);
+  pointer(layer, "down", 32, 450, 200);
+  pointer(layer, "move", 31, 380, 255);
+  pointer(layer, "move", 32, 480, 255);
+  pointer(layer, "up", 31, 380, 255);
+  pointer(layer, "up", 32, 480, 255);
+  check(
+    !drawing.busy && !marks.length && stage.scrollTop < startTop - 40,
+    "two finger pan cancels initial touch",
+  );
   $("penOnly").checked = true;
   stroke("pen", [50, 60], [140, 60], 0.5, "touch");
   check(!marks.length, "ignore palm");
   $("penOnly").checked = false;
   stroke("pen", [50, 60], [140, 60], 0.15);
+  const firstPath = layer.firstChild;
   stroke("pen", [50, 80], [140, 80], 0.93);
   check(
     layer.children[1].getBBox().height >
       layer.children[0].getBBox().height * 1.6,
     "pressure width",
   );
+  check(layer.firstChild === firstPath, "preserve existing paths on pen up");
   stroke("line", [50, 100], [180, 105], 0.5, "mouse", true);
   check(
     Math.abs(marks[2].points[0][1] - marks[2].points[1][1]) < 0.01,
@@ -96,6 +152,51 @@ window.requestAnimationFrame = (fn) =>
     marks.length === 5 && marks[1].points[0][2] > 0.8,
     "reopen real IndexedDB draft",
   );
+  check(undo.length === 5 && redo.length === 1, "recover both history stacks");
+  await travel(redo, undo);
+  check(marks.length === 4, "redo recovered erase");
+  await travel(undo, redo);
+  check(marks.length === 5, "undo recovered erase");
+  drawing.set("pen");
+  const ink = $("inkLayer");
+  const box = ink.getBoundingClientRect();
+  const longPoint = (type, i) =>
+    pointer(
+      ink,
+      type,
+      23,
+      box.left + 50 + i * 0.8,
+      box.top + 130 + Math.sin(i / 11) * 12,
+      "pen",
+      0.1 + (0.8 * i) / 320,
+    );
+  longPoint("down", 0);
+  for (let i = 1; i < 320; i++) {
+    longPoint("move", i);
+    if (i % 99 === 0) await new Promise((resolve) => setTimeout(resolve, 18));
+  }
+  longPoint("up", 320);
+  check(
+    ink.lastChild.getAttribute("d") === inkPath(marks.at(-1)) &&
+      marks.at(-1).points.length > 280,
+    "consistent long stroke",
+  );
+  check(!redo.length, "new stroke clears future edits");
+  drawing.set("hand");
+  const prior = scale;
+  pointer(ink, "down", 42, 410, 240);
+  pointer(ink, "down", 43, 510, 240);
+  pointer(ink, "move", 43, 570, 240);
+  pointer(ink, "up", 42, 410, 240);
+  pointer(ink, "up", 43, 570, 240);
+  await render();
+  check(
+    scale > prior * 1.45 && !drawing.busy,
+    "pinch zoom " + scale + " vs " + prior + " " + zoom.value,
+  );
+  drawing.set("");
+  zoom.value = "fit";
+  await render();
   if (navigator.storage?.getDirectory && location.protocol !== "file:") {
     const dir = await navigator.storage.getDirectory();
     const tmp = crypto.randomUUID() + ".pdf";
@@ -245,9 +346,28 @@ window.requestAnimationFrame = (fn) =>
   await travel(undo, redo);
   check(doc.numPages === 6, "undo page change");
   await arrange("rotate");
-  check(view.rotation === 90, "rotate");
+  check(
+    view.rotation === 90,
+    "rotate " +
+      view.rotation +
+      " page " +
+      page +
+      " pdf " +
+      (await doc.getPage(page)).rotate +
+      " busy " +
+      busy +
+      " " +
+      drawing.busy,
+  );
   await travel(undo, redo);
   check(view.rotation === 0, "undo rotation");
+  await autosave.flush();
+  await load();
+  await $("localList").querySelector(".resume").onclick();
+  await travel(redo, undo);
+  check(view.rotation === 90, "redo rotation from draft");
+  await travel(undo, redo);
+  check(view.rotation === 0, "undo rotation from draft");
   await sidebar();
   $("query").value = "moon";
   tab = "search";
@@ -294,7 +414,7 @@ window.requestAnimationFrame = (fn) =>
   check(!$("home").hidden && $("header").hidden, "welcome");
   clearInterval(pulse);
   document.body.textContent =
-    "PASS draw pressure palm eraser circle line rectangle ink-PDF autosave recovery disk conflict RTF Word welcome split move insert delete undo rotation search OCR project markdown switch  PDF rendering selection highlight add undo redo navigation extract re-open rotation 90 180 270";
+    "PASS draw icons hand space two-finger-pan pinch long-stroke restored-history pressure palm eraser circle line rectangle ink-PDF autosave recovery disk conflict RTF Word welcome split move insert delete undo rotation search OCR project markdown switch  PDF rendering selection highlight add undo redo navigation extract re-open rotation 90 180 270";
 })().catch((e) => {
   dirty = false;
   document.body.textContent = "FAIL " + (e.stack || String(e));

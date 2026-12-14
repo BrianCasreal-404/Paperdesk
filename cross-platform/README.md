@@ -1,4 +1,4 @@
-# Paperdesk 2.1 for Windows and the web
+# Paperdesk 2.2 for Windows and the web
 
 ## Start reading
 
@@ -10,7 +10,7 @@ Open a document, drop it into the window or choose **Try a sample PDF**. The app
 
 ## Autosave and recovery
 
-By default, Paperdesk saves an editable draft after a short pause. Reopen it under **Saved on this device** on the start screen. Use **×** to delete individual drafts. Drafts include the document and stay in the same browser profile or app. Clearing site data or removing the app can delete them. Keep a separate copy of important work.
+By default, Paperdesk saves an editable draft after a short pause. Reopen it under **Saved on this device** on the start screen. Use **×** to delete individual drafts. Wait for **Saved locally** or **File saved** before closing. Drafts include the document and up to 60 PDF undo and redo steps, including previously deleted content. Older page arrangements have a separate size limit. This history stays in the same browser profile or app. It is separate from an exported PDF or project. Clearing site data or removing the app can delete them. Keep a separate copy of important work.
 
 Click the save status or **… → Autosave settings**. In supported browsers such as Chrome on ChromeOS, use **Choose autosave file…** to keep a file updated during this session. Choose a new filename to protect your original. File autosave pauses if another app changes that file. Reconnect the file when resuming a draft. Exported PDFs have the drawing fixed onto the page. Resume the draft or reopen a saved project to edit the strokes.
 
@@ -18,7 +18,7 @@ Click the save status or **… → Autosave settings**. In supported browsers su
 
 Choose **Draw** or press **D**. Use the Pen, Line, Circle, Rectangle or Eraser. Choose a color and width, then drag on a PDF. Hold Shift to snap lines to 45° steps or draw a square. **Done** or Escape returns to reading. Undo restores an erased stroke or shape.
 
-With a pressure-sensitive Chromebook pen, leave **Pressure** checked. Turn on **Pen only** to ignore palm touches, fingers and mouse input on the drawing surface. Pressure varies the width if your device and browser report it. Turn Pressure off for constant-width strokes.
+With a compatible Chromebook pen or pressure-sensitive Apple Pencil on iPad, leave **Pressure** checked. Turn on **Pen only** for stylus writing and single-finger navigation. Touch input is ignored while the pen is down. Use two fingers to move and pinch to zoom. With a mouse, choose the **Hand** icon, drag with the middle button, or hold Space and drag to temporarily pan. A two-finger trackpad scroll also moves the page. For MacBook Force Touch pressure, use the native Mac app. Pressure varies the width if your device and browser report it. Turn Pressure off for constant-width strokes.
 
 ## PDF tools
 
