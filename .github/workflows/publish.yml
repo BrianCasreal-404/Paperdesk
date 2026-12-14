@@ -1,9 +1,6 @@
 name: Publish Paperdesk
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['cross-platform/package.json']
 permissions:
   contents: read
 jobs:
