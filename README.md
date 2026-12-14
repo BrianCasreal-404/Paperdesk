@@ -1,5 +1,9 @@
 # Paperdesk 2.0
 
+**[Open Paperdesk in your browser](https://briancasreal-404.github.io/Paperdesk/)** · [Download for Mac](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.0.0/Paperdesk-Mac.zip)
+
+Open a PDF or try the sample. Documents stay on your device.
+
 [Windows x64](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.0.0/Paperdesk-Windows-x64.zip) · [Offline web app](https://github.com/BrianCasreal-404/Paperdesk/releases/download/v2.0.0/Paperdesk-Web.zip) · [Web and Windows guide](cross-platform/README.md)
 
 Extract the full Windows ZIP and open Paperdesk.exe. For offline browser use, unzip the web app and open Paperdesk.html in Chrome or Edge.
